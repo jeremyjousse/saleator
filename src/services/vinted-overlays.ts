@@ -81,7 +81,7 @@ function insertPhraseIntoEditor(editor: HTMLTextAreaElement, phrase: string): vo
 
 function findMessageComposer(doc: Document = document): HTMLElement | null {
   return doc.querySelector<HTMLElement>(
-    'textarea[name*="message"], textarea[placeholder*="message" i], [contenteditable="true"][role="textbox"], textarea',
+    'textarea[name*="message" i], textarea[placeholder*="message" i], [data-testid*="message" i] textarea, [data-testid*="composer" i] textarea, [contenteditable="true"][role="textbox"]',
   );
 }
 
@@ -127,6 +127,8 @@ export interface VintedOverlayController {
 export function mountVintedOverlays(doc: Document = document): VintedOverlayController {
   let noGoSettings: NoGoSettings | null = null;
   let storedListing: NormalizedListing | null = null;
+  let tabBoundListing: NormalizedListing | null = null;
+  let tabBoundTarget: Platform | null = null;
   let targetPlatform: Platform = 'leboncoin';
   let catalogEntries: CatalogEntry[] = [];
   let manualLinks: ManualLink[] = [];
@@ -219,11 +221,27 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
         }
 
         if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          await chrome.runtime.sendMessage({
+          const response: unknown = await chrome.runtime.sendMessage({
             type: 'DUPLICATE_VINTED_LISTING',
             listing,
           });
-          button.textContent = '✅ Nouvel onglet ouvert !';
+          if (
+            response &&
+            typeof response === 'object' &&
+            'success' in response &&
+            response.success === true
+          ) {
+            button.textContent = '✅ Nouvel onglet ouvert !';
+          } else {
+            const errMsg =
+              response &&
+              typeof response === 'object' &&
+              'error' in response &&
+              typeof response.error === 'string'
+                ? response.error
+                : 'Erreur lors de la duplication';
+            button.textContent = `⚠️ ${errMsg}`;
+          }
         } else {
           button.textContent = '⚠️ Extension indisponible';
         }
@@ -245,18 +263,19 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
 
   function renderFillPill(): boolean {
     const pathname = doc.location?.pathname ?? window.location.pathname;
+    const effectiveListing = tabBoundListing ?? storedListing;
+    const effectiveTarget = tabBoundTarget ?? targetPlatform;
     const shouldShow =
-      pathname.includes('/items/new') && Boolean(storedListing) && targetPlatform === 'vinted';
+      pathname.includes('/items/new') && Boolean(effectiveListing) && effectiveTarget === 'vinted';
 
-    if (!shouldShow || !storedListing) {
+    if (!shouldShow || !effectiveListing) {
       fillHost?.remove();
       fillHost = null;
       fillRenderKey = '';
       return false;
     }
 
-    const activeListing = storedListing;
-    const key = `${pathname}|${activeListing.id}|${activeListing.title}`;
+    const key = `${pathname}|${effectiveListing.id}|${effectiveListing.title}`;
     if (fillHost?.isConnected && fillRenderKey === key) return true;
 
     if (!fillHost?.isConnected) {
@@ -299,18 +318,20 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
     const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'pill';
-    const preview = activeListing.title.slice(0, 22);
-    const defaultLabel = `✨ Remplir avec Saleator (${preview}${activeListing.title.length > 22 ? '…' : ''})`;
+    const preview = effectiveListing.title.slice(0, 22);
+    const defaultLabel = `✨ Remplir avec Saleator (${preview}${effectiveListing.title.length > 22 ? '…' : ''})`;
     button.textContent = defaultLabel;
 
     button.addEventListener('click', async () => {
       if (isFillRunning) return;
+      const latestListing = tabBoundListing ?? storedListing;
+      if (!latestListing) return;
       isFillRunning = true;
       button.disabled = true;
       button.textContent = '⏳ Remplissage en cours...';
 
       try {
-        const res = await fillVintedForm(activeListing, doc);
+        const res = await fillVintedForm(latestListing, doc);
         button.textContent = res.success ? `✅ ${res.message}` : `⚠️ ${res.message}`;
       } catch (err) {
         button.textContent = `⚠️ ${err instanceof Error ? err.message : String(err)}`;
@@ -351,6 +372,7 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
     const lbcCandidates = catalogEntries.filter((e) => e.platform === 'leboncoin');
 
     const key = JSON.stringify([
+      itemId,
       compliant,
       activeSettings.requiredPhrase,
       Boolean(editor),
@@ -820,6 +842,35 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
       targetPlatform = loadedTarget;
       catalogEntries = loadedEntries;
       manualLinks = loadedLinks;
+
+      if (
+        tabBoundListing === null &&
+        typeof chrome !== 'undefined' &&
+        chrome.runtime?.sendMessage
+      ) {
+        try {
+          const pendingRes: unknown = await chrome.runtime.sendMessage({
+            type: 'GET_PENDING_TAB_LISTING',
+          });
+          if (
+            pendingRes &&
+            typeof pendingRes === 'object' &&
+            'success' in pendingRes &&
+            pendingRes.success === true &&
+            'payload' in pendingRes &&
+            pendingRes.payload &&
+            typeof pendingRes.payload === 'object' &&
+            'listing' in pendingRes.payload &&
+            'target' in pendingRes.payload
+          ) {
+            tabBoundListing = (pendingRes.payload as { listing: NormalizedListing }).listing;
+            tabBoundTarget = (pendingRes.payload as { target: Platform }).target;
+          }
+        } catch {
+          // Background tab-bound lookup unavailable; fall back to global stored listing
+        }
+      }
+
       updateUI();
     } catch (err) {
       console.error('Saleator: Failed to refresh Vinted overlays state', err);

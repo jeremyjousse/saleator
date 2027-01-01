@@ -22,7 +22,14 @@ const CatalogExportSchema = z.object({
   manualLinks: ManualLinksArraySchema,
 });
 
+const PLACEHOLDER_PHOTO_RE = /placeholder\.jpg(?:[?#]|$)/i;
+
+let isBackgroundWriterContext = false;
 let catalogMutationQueue: Promise<void> = Promise.resolve();
+
+export function markCatalogWriterContext(): void {
+  isBackgroundWriterContext = true;
+}
 
 async function enqueueCatalogMutation<T>(operation: () => Promise<T>): Promise<T> {
   const result = catalogMutationQueue.then(operation, operation);
@@ -31,6 +38,110 @@ async function enqueueCatalogMutation<T>(operation: () => Promise<T>): Promise<T
     () => undefined,
   );
   return result;
+}
+
+async function sendCatalogMutation<T>(
+  message: Record<string, unknown>,
+  fallback: () => Promise<T>,
+): Promise<T> {
+  if (isBackgroundWriterContext || typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    return enqueueCatalogMutation(fallback);
+  }
+
+  try {
+    const response: unknown = await chrome.runtime.sendMessage(message);
+    if (
+      response &&
+      typeof response === 'object' &&
+      'success' in response &&
+      response.success === true &&
+      'data' in response
+    ) {
+      return response.data as T;
+    }
+    if (
+      response &&
+      typeof response === 'object' &&
+      'success' in response &&
+      response.success === false &&
+      'error' in response &&
+      typeof response.error === 'string'
+    ) {
+      throw new Error(response.error);
+    }
+  } catch (err) {
+    // Only fall back when the background receiver does not exist (e.g. unit tests)
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.includes('Receiving end does not exist') && !msg.includes('not available')) {
+      throw err;
+    }
+  }
+
+  return enqueueCatalogMutation(fallback);
+}
+
+function isPlaceholderOnlyPhotos(entry: CatalogEntry): boolean {
+  const photos = entry.listing?.photos;
+  if (!photos || photos.length === 0) return true;
+  return photos.length === 1 && PLACEHOLDER_PHOTO_RE.test(photos[0]?.url ?? '');
+}
+
+function mergeCatalogEntry(
+  existing: CatalogEntry | undefined,
+  validated: CatalogEntry,
+): CatalogEntry {
+  const isPartialEditSnapshot = /\/(editer|edit)\b/.test(validated.url);
+  const preservedPrice =
+    isPartialEditSnapshot && validated.price === 0 && existing && existing.price > 0
+      ? existing.price
+      : validated.price;
+
+  const hasFullListing = Boolean(validated.listing);
+  const existingHasRealPhotos = Boolean(existing && !isPlaceholderOnlyPhotos(existing));
+  const incomingIsPlaceholder = isPlaceholderOnlyPhotos(validated);
+
+  const mergedListing =
+    isPartialEditSnapshot && incomingIsPlaceholder && existing?.listing && existingHasRealPhotos
+      ? validated.listing
+        ? { ...validated.listing, photos: existing.listing.photos, status: existing.status }
+        : existing.listing
+      : (validated.listing ?? existing?.listing);
+
+  const mergedStatus =
+    isPartialEditSnapshot &&
+    validated.status === 'active' &&
+    existing &&
+    existing.status !== 'active'
+      ? existing.status
+      : validated.status;
+
+  // Inherit competitorRef only for summary entries (list scans without a full listing).
+  const mergedCompetitorRef = hasFullListing
+    ? validated.competitorRef
+    : (validated.competitorRef ?? existing?.competitorRef);
+
+  const mergedPhotosCount =
+    mergedListing &&
+    mergedListing.photos.length > 0 &&
+    !isPlaceholderOnlyPhotos({ ...validated, listing: mergedListing })
+      ? mergedListing.photos.length
+      : validated.photosCount > 1
+        ? validated.photosCount
+        : Math.max(validated.photosCount, existing?.photosCount ?? 0);
+
+  return {
+    ...existing,
+    ...validated,
+    price: preservedPrice,
+    status: mergedStatus,
+    listing: mergedListing,
+    competitorRef: mergedCompetitorRef,
+    photosCount: mergedPhotosCount,
+    coverUrl:
+      isPartialEditSnapshot && incomingIsPlaceholder && existing?.coverUrl
+        ? existing.coverUrl
+        : (validated.coverUrl ?? existing?.coverUrl),
+  };
 }
 
 export function catalogEntryFromListing(listing: NormalizedListing): CatalogEntry | null {
@@ -90,35 +201,21 @@ export async function getCatalogEntries(): Promise<CatalogEntry[]> {
 }
 
 export async function upsertCatalogEntries(incoming: CatalogEntry[]): Promise<CatalogEntry[]> {
-  return enqueueCatalogMutation(async () => {
-    const map = await readCatalogMap();
-    for (const entry of incoming) {
-      const validated = CatalogEntrySchema.parse(entry);
-      const existing = map[validated.key];
-      const isPartialEditSnapshot = /\/(editer|edit)\b/.test(validated.url);
-      const preservedPrice =
-        isPartialEditSnapshot && validated.price === 0 && existing && existing.price > 0
-          ? existing.price
-          : validated.price;
+  return sendCatalogMutation<CatalogEntry[]>(
+    { type: 'CATALOG_UPSERT_ENTRIES', entries: incoming },
+    async () => {
+      const map = await readCatalogMap();
+      for (const entry of incoming) {
+        const validated = CatalogEntrySchema.parse(entry);
+        map[validated.key] = mergeCatalogEntry(map[validated.key], validated);
+      }
 
-      map[validated.key] = {
-        ...existing,
-        ...validated,
-        price: preservedPrice,
-        // Preserve full cached listing & competitorRef if list-scan only provided a summary
-        listing: validated.listing ?? existing?.listing,
-        competitorRef: validated.competitorRef ?? existing?.competitorRef,
-        photosCount:
-          validated.photosCount > 0 ? validated.photosCount : (existing?.photosCount ?? 0),
-        coverUrl: validated.coverUrl ?? existing?.coverUrl,
-      };
-    }
-
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ [CATALOG_ENTRIES_KEY]: map });
-    }
-    return Object.values(map);
-  });
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        await chrome.storage.local.set({ [CATALOG_ENTRIES_KEY]: map });
+      }
+      return Object.values(map);
+    },
+  );
 }
 
 export async function upsertCatalogEntry(entry: CatalogEntry): Promise<CatalogEntry[]> {
@@ -126,7 +223,7 @@ export async function upsertCatalogEntry(entry: CatalogEntry): Promise<CatalogEn
 }
 
 export async function removeCatalogEntries(keys: string[]): Promise<CatalogEntry[]> {
-  return enqueueCatalogMutation(async () => {
+  return sendCatalogMutation<CatalogEntry[]>({ type: 'CATALOG_REMOVE_ENTRIES', keys }, async () => {
     const keySet = new Set(keys);
     if (keySet.size === 0) return getCatalogEntries();
 
@@ -169,12 +266,13 @@ export async function removeCatalogEntry(key: string): Promise<CatalogEntry[]> {
 }
 
 export async function clearCatalog(): Promise<void> {
-  await enqueueCatalogMutation(async () => {
-    if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  await sendCatalogMutation<undefined>({ type: 'CATALOG_CLEAR' }, async () => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) return undefined;
     await chrome.storage.local.set({
       [CATALOG_ENTRIES_KEY]: {},
       [MANUAL_LINKS_KEY]: [],
     });
+    return undefined;
   });
 }
 
@@ -186,36 +284,42 @@ export async function getManualLinks(): Promise<ManualLink[]> {
 }
 
 export async function saveManualLink(vintedId: string, leboncoinId: string): Promise<ManualLink[]> {
-  return enqueueCatalogMutation(async () => {
-    const current = await getManualLinks();
-    const filtered = current.filter(
-      (item) => item.vintedId !== vintedId && item.leboncoinId !== leboncoinId,
-    );
-    const updated: ManualLink[] = [
-      { vintedId, leboncoinId, createdAt: new Date().toISOString() },
-      ...filtered,
-    ];
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ [MANUAL_LINKS_KEY]: updated });
-    }
-    return updated;
-  });
+  return sendCatalogMutation<ManualLink[]>(
+    { type: 'CATALOG_SAVE_MANUAL_LINK', vintedId, leboncoinId },
+    async () => {
+      const current = await getManualLinks();
+      const filtered = current.filter(
+        (item) => item.vintedId !== vintedId && item.leboncoinId !== leboncoinId,
+      );
+      const updated: ManualLink[] = [
+        { vintedId, leboncoinId, createdAt: new Date().toISOString() },
+        ...filtered,
+      ];
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        await chrome.storage.local.set({ [MANUAL_LINKS_KEY]: updated });
+      }
+      return updated;
+    },
+  );
 }
 
 export async function removeManualLink(
   vintedId: string,
   leboncoinId: string,
 ): Promise<ManualLink[]> {
-  return enqueueCatalogMutation(async () => {
-    const current = await getManualLinks();
-    const updated = current.filter(
-      (item) => !(item.vintedId === vintedId && item.leboncoinId === leboncoinId),
-    );
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ [MANUAL_LINKS_KEY]: updated });
-    }
-    return updated;
-  });
+  return sendCatalogMutation<ManualLink[]>(
+    { type: 'CATALOG_REMOVE_MANUAL_LINK', vintedId, leboncoinId },
+    async () => {
+      const current = await getManualLinks();
+      const updated = current.filter(
+        (item) => !(item.vintedId === vintedId && item.leboncoinId === leboncoinId),
+      );
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        await chrome.storage.local.set({ [MANUAL_LINKS_KEY]: updated });
+      }
+      return updated;
+    },
+  );
 }
 
 export async function getRefTagEnabled(): Promise<boolean> {
@@ -225,9 +329,10 @@ export async function getRefTagEnabled(): Promise<boolean> {
 }
 
 export async function setRefTagEnabled(enabled: boolean): Promise<void> {
-  await enqueueCatalogMutation(async () => {
-    if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  await sendCatalogMutation<undefined>({ type: 'CATALOG_SET_REF_TAG', enabled }, async () => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) return undefined;
     await chrome.storage.local.set({ [REF_TAG_ENABLED_KEY]: enabled });
+    return undefined;
   });
 }
 
@@ -239,43 +344,45 @@ export async function exportCatalogJson(): Promise<string> {
 export async function importCatalogJson(
   rawJson: string,
 ): Promise<{ importedEntries: number; importedLinks: number }> {
-  return enqueueCatalogMutation(async () => {
-    const parsedJson: unknown = JSON.parse(rawJson);
-    const payload = CatalogExportSchema.parse(parsedJson);
+  return sendCatalogMutation<{ importedEntries: number; importedLinks: number }>(
+    { type: 'CATALOG_IMPORT_JSON', rawJson },
+    async () => {
+      const parsedJson: unknown = JSON.parse(rawJson);
+      const payload = CatalogExportSchema.parse(parsedJson);
 
-    const map = await readCatalogMap();
-    for (const entry of payload.entries) {
-      const validated = CatalogEntrySchema.parse(entry);
-      const existing = map[validated.key];
-      map[validated.key] = {
-        ...existing,
-        ...validated,
-        listing: validated.listing ?? existing?.listing,
-        competitorRef: validated.competitorRef ?? existing?.competitorRef,
-        photosCount:
-          validated.photosCount > 0 ? validated.photosCount : (existing?.photosCount ?? 0),
-        coverUrl: validated.coverUrl ?? existing?.coverUrl,
+      const map = await readCatalogMap();
+      for (const entry of payload.entries) {
+        const validated = CatalogEntrySchema.parse(entry);
+        map[validated.key] = mergeCatalogEntry(map[validated.key], validated);
+      }
+
+      const existingLinks = await getManualLinks();
+      const usedVinted = new Set(existingLinks.map((link) => link.vintedId));
+      const usedLbc = new Set(existingLinks.map((link) => link.leboncoinId));
+      const mergedLinks = [...existingLinks];
+      let importedLinks = 0;
+
+      for (const link of payload.manualLinks) {
+        if (usedVinted.has(link.vintedId) || usedLbc.has(link.leboncoinId)) {
+          continue;
+        }
+        usedVinted.add(link.vintedId);
+        usedLbc.add(link.leboncoinId);
+        mergedLinks.push(link);
+        importedLinks += 1;
+      }
+
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        await chrome.storage.local.set({
+          [CATALOG_ENTRIES_KEY]: map,
+          [MANUAL_LINKS_KEY]: mergedLinks,
+        });
+      }
+
+      return {
+        importedEntries: payload.entries.length,
+        importedLinks,
       };
-    }
-
-    const existingLinks = await getManualLinks();
-    const mergedLinks = [...existingLinks];
-    for (const link of payload.manualLinks) {
-      const exists = mergedLinks.some(
-        (item) => item.vintedId === link.vintedId && item.leboncoinId === link.leboncoinId,
-      );
-      if (!exists) mergedLinks.push(link);
-    }
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({
-        [CATALOG_ENTRIES_KEY]: map,
-        [MANUAL_LINKS_KEY]: mergedLinks,
-      });
-    }
-
-    return {
-      importedEntries: payload.entries.length,
-      importedLinks: payload.manualLinks.length,
-    };
-  });
+    },
+  );
 }

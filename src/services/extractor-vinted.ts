@@ -542,7 +542,6 @@ function extractVintedListCardEntry(
   now: string,
   doc: Document,
 ): CatalogEntry {
-  const cardText = card.textContent ?? '';
   const img = card.querySelector<HTMLImageElement>('img');
   const titleAttrEl = link.querySelector<HTMLElement>('[title]');
   const labelledByText = resolveAriaLabelledByText(link, doc);
@@ -563,14 +562,23 @@ function extractVintedListCardEntry(
   const priceEl = card.querySelector(
     '[data-testid$="--price-text"], [data-testid*="price"], [class*="price"]',
   );
-  const priceSource = priceEl?.textContent || cardText;
-  const priceMatch = priceSource
-    .replace(/\s+/g, '')
-    .replace(',', '.')
-    .match(/(\d+(?:\.\d+)?)€/);
-  if (priceMatch?.[1]) {
-    price = parseFloat(priceMatch[1]);
+  if (priceEl?.textContent) {
+    const priceMatch = priceEl.textContent
+      .replace(/\s+/g, '')
+      .replace(',', '.')
+      .match(/(\d+(?:\.\d+)?)€?/);
+    if (priceMatch?.[1]) {
+      price = parseFloat(priceMatch[1]);
+    }
   }
+
+  const statusText = Array.from(
+    card.querySelectorAll<HTMLElement>(
+      '[data-testid*="status"], [data-testid*="badge"], [data-testid*="overlay"], [class*="status" i], [class*="badge" i], [class*="overlay" i]',
+    ),
+  )
+    .map((el) => el.textContent ?? '')
+    .join(' ');
 
   const rawCover = img?.getAttribute('src') || img?.getAttribute('data-src') || '';
   const coverUrl = cleanAndFilterVintedPhotoUrl(rawCover) ?? undefined;
@@ -582,7 +590,7 @@ function extractVintedListCardEntry(
     url: fullUrl.replace(/\/edit(?:[/?#].*)?$/, ''),
     title,
     price,
-    status: parseVintedCardStatus(cardText),
+    status: parseVintedCardStatus(statusText),
     photosCount: coverUrl ? 1 : 0,
     coverUrl,
     updatedAt: now,

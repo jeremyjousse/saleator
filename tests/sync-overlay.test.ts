@@ -282,7 +282,7 @@ describe('Sync Overlay Status Display', () => {
               <div class="l0NZ1G_new-item-box__image">
                 <img alt="" src="https://images1.vinted.net/t/02_017ee_gUmXmFCSqQVhdoD7z4HETL24/310x430/6a824361.jpeg?s=9db7bd66" />
               </div>
-              <a href="/items/11330599226" data-testid="product-item-id-11330599226--overlay-link" aria-labelledby="_r_1_">
+              <a href="https://www.vinted.fr/items/11330599226" data-testid="product-item-id-11330599226--overlay-link" aria-labelledby="_r_1_">
                 <span id="_r_1_" hidden="">3 DVD de cours de scratch DJ, état: Très bon état, 9,00&nbsp;€</span>
                 <div title="3 DVD de cours de scratch DJ, état: Très bon état, 9,00&nbsp;€" aria-hidden="true"></div>
               </a>

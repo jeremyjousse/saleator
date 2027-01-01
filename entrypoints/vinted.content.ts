@@ -1,6 +1,6 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import {
-  extractVintedListEntries,
+  detectOwnVintedListCards,
   extractVintedListing,
   isOwnVintedListingPage,
 } from '../src/services/extractor-vinted';
@@ -15,7 +15,7 @@ import {
   findDescriptionEditorForPlatform,
   insertCompetitorRefIntoEditor,
 } from '../src/services/sync-overlay';
-import { formatCompetitorRefTag } from '../src/services/cross-ref';
+import { extractPlatformItemId, formatCompetitorRefTag } from '../src/services/cross-ref';
 
 function isVintedCacheablePath(pathname: string): boolean {
   return /\/items\/\d+/.test(pathname);
@@ -32,10 +32,6 @@ export default defineContentScript({
     '*://*.vinted.nl/*',
     '*://*.vinted.pt/*',
     '*://*.vinted.lt/*',
-    '*://*.vinted.pl/*',
-    '*://*.vinted.cz/*',
-    '*://*.vinted.se/*',
-    '*://*.vinted.fi/*',
   ],
   runAt: 'document_idle',
   main() {
@@ -83,7 +79,7 @@ export default defineContentScript({
                 return;
               }
             }
-            const entries = extractVintedListEntries(document);
+            const entries = detectOwnVintedListCards(document).map(({ entry }) => entry);
             if (entries.length > 0) {
               await upsertCatalogEntries(entries);
             }
@@ -107,6 +103,18 @@ export default defineContentScript({
       }
 
       if (message.type === 'INSERT_COMPETITOR_REF') {
+        const currentItemId = extractPlatformItemId(window.location.href, 'vinted');
+        if (
+          (message.expectedPlatform && message.expectedPlatform !== 'vinted') ||
+          (message.expectedItemId && message.expectedItemId !== currentItemId)
+        ) {
+          sendResponse({
+            success: false,
+            message:
+              "L'onglet actif ne correspond plus à l'annonce sélectionnée. Ouvrez son éditeur avant d'ajouter la référence.",
+          });
+          return true;
+        }
         const editor = findDescriptionEditorForPlatform('vinted', document);
         if (!editor) {
           sendResponse({
@@ -163,16 +171,6 @@ function initVintedAutoCache(): void {
   };
 
   scheduleCache(400);
-
-  document.addEventListener(
-    'input',
-    () => {
-      if (/\/items\/\d+\/edit/.test(window.location.pathname)) {
-        scheduleCache(800);
-      }
-    },
-    { passive: true },
-  );
 
   window.addEventListener('popstate', () => scheduleCache(500), { passive: true });
 

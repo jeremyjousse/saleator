@@ -253,7 +253,6 @@ export function extractLeboncoinListing(doc: Document = document): NormalizedLis
       description = descInput?.value ?? '';
     } else {
       const descEl =
-        doc.querySelector('[data-qa-id="adview_description_container"] p') ||
         doc.querySelector('[data-qa-id="adview_description_container"]') ||
         doc.querySelector('meta[property="og:description"]');
       description = descEl?.getAttribute('content') || descEl?.textContent?.trim() || '';
@@ -429,7 +428,6 @@ function extractLeboncoinListCardEntry(
   itemId: string,
   now: string,
 ): CatalogEntry | null {
-  const cardText = card.textContent ?? '';
   const titleEl = card.querySelector<HTMLElement>(
     '[data-qa-id*="title"], h2, h3, [class*="title" i], p',
   );
@@ -443,13 +441,26 @@ function extractLeboncoinListCardEntry(
   if (!title) return null;
 
   let price = 0;
-  const priceMatch = cardText
-    .replace(/\s+/g, '')
-    .replace(',', '.')
-    .match(/(\d+(?:\.\d+)?)€/);
-  if (priceMatch?.[1]) {
-    price = parseFloat(priceMatch[1]);
+  const priceEl = card.querySelector<HTMLElement>(
+    '[data-qa-id*="price"], [class*="price" i], [data-test-id*="price"]',
+  );
+  if (priceEl?.textContent) {
+    const priceMatch = priceEl.textContent
+      .replace(/\s+/g, '')
+      .replace(',', '.')
+      .match(/(\d+(?:\.\d+)?)€?/);
+    if (priceMatch?.[1]) {
+      price = parseFloat(priceMatch[1]);
+    }
   }
+
+  const statusText = Array.from(
+    card.querySelectorAll<HTMLElement>(
+      '[data-qa-id*="status"], [data-qa-id*="badge"], [class*="status" i], [class*="badge" i], [data-topbanner="true"]',
+    ),
+  )
+    .map((el) => el.textContent ?? '')
+    .join(' ');
 
   const img = card.querySelector<HTMLImageElement>('img[src*="img.leboncoin.fr"]');
   const coverUrl = img?.getAttribute('src') || undefined;
@@ -461,7 +472,7 @@ function extractLeboncoinListCardEntry(
     url: fullUrl.replace(/\/editer(?:[/?#].*)?$/, ''),
     title,
     price,
-    status: parseListCardStatus(cardText),
+    status: parseListCardStatus(statusText),
     photosCount: coverUrl ? 1 : 0,
     coverUrl: coverUrl && isLeboncoinAdPhotoUrl(coverUrl) ? coverUrl : undefined,
     updatedAt: now,

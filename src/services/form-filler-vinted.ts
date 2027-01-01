@@ -5,7 +5,7 @@ import {
   downloadImageAsBlob,
   injectFilesToDropzone,
 } from './image-downloader';
-import { getConditionTargetLabel } from './mapping';
+import { CATEGORY_DEFINITIONS, getConditionTargetLabel } from './mapping';
 import { getRefTagEnabled } from './catalog-storage';
 import { extractPlatformItemId, upsertCompetitorRefInDescription } from './cross-ref';
 
@@ -117,9 +117,9 @@ function selectNativeOption(selectEl: HTMLSelectElement, targetLabel: string): b
   if (!normalizedTarget) return false;
 
   const options = Array.from(selectEl.options);
-  const match =
-    options.find((opt) => normalizeLabel(opt.textContent ?? opt.value) === normalizedTarget) ||
-    options.find((opt) => normalizeLabel(opt.textContent ?? '').includes(normalizedTarget));
+  const match = options.find(
+    (opt) => normalizeLabel(opt.textContent ?? opt.value) === normalizedTarget,
+  );
 
   if (!match) return false;
   selectEl.value = match.value;
@@ -152,8 +152,8 @@ async function trySelectVintedDropdown(
     ),
   );
 
-  const exactMatch = optionCandidates.find((el) =>
-    normalizeLabel(el.textContent ?? '').includes(normalizedTarget),
+  const exactMatch = optionCandidates.find(
+    (el) => normalizeLabel(el.textContent ?? '') === normalizedTarget,
   );
   if (exactMatch) {
     exactMatch.click();
@@ -214,15 +214,16 @@ export async function fillVintedForm(
 
     // 4. Photos (up to 20 via background download + dropzone injection)
     const fileInput = findVintedFileInput(doc);
-    const hasPhotoZone =
-      Boolean(fileInput) ||
-      Boolean(doc.querySelector('[data-testid*="dropzone"], [data-testid*="photo-uploader"]'));
+    const photoUploaderEl = doc.querySelector<HTMLElement>(
+      '[data-testid*="dropzone"], [data-testid*="photo-uploader"]',
+    );
+    const uploaderContainer =
+      photoUploaderEl ?? fileInput?.closest<HTMLElement>('div, section, form') ?? null;
 
-    if (hasPhotoZone && listing.photos.length > 0) {
+    if (uploaderContainer && listing.photos.length > 0) {
       const files = await fetchListingPhotos(listing);
       if (files.length > 0) {
-        const container = fileInput?.closest<HTMLElement>('div, section, form') ?? doc;
-        const injected = injectFilesToDropzone(container, files);
+        const injected = injectFilesToDropzone(uploaderContainer, files);
         if (injected) {
           filled.push(`${files.length} photo${files.length > 1 ? 's' : ''}`);
         } else {
@@ -234,9 +235,16 @@ export async function fillVintedForm(
     }
 
     // 5. Best-effort Vinted attribute dropdowns (category, condition, brand, size, color)
-    const targetCategory =
-      listing.category.sourceCategory.split('>').at(-1)?.trim() ||
-      listing.category.targetCategoryName;
+    const mappedVintedCategory = CATEGORY_DEFINITIONS.find(
+      (cat) => cat.normalized === listing.category.normalized,
+    )?.vintedDefault;
+    const rawTargetCategory =
+      listing.source === 'leboncoin'
+        ? mappedVintedCategory ||
+          listing.category.targetCategoryName ||
+          listing.category.sourceCategory
+        : listing.category.sourceCategory || listing.category.targetCategoryName;
+    const targetCategory = rawTargetCategory?.split('>').at(-1)?.trim();
     const categorySelected = await trySelectVintedDropdown(
       doc,
       [

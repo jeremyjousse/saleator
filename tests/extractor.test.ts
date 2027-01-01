@@ -244,7 +244,7 @@ describe('Extractors', () => {
           <a href="/items/111222-pull-laine" title="Pull laine, Prix: 22,00 €">
             <img src="https://images1.vinted.net/t/02/f300/pull.webp" alt="Pull laine" />
           </a>
-          <span>Vendu</span>
+          <span data-testid="item-status-badge">Vendu</span>
           <span data-testid="item-price">22,00 €</span>
         </div>
       `;
@@ -528,8 +528,8 @@ describe('Extractors', () => {
           <a href="/ad/electromenager/2379755091">
             <h3>Bloque moteur sorbetière</h3>
           </a>
-          <span>35 €</span>
-          <span>En pause</span>
+          <span data-qa-id="adcard_price">35 €</span>
+          <span data-qa-id="adcard_status">En pause</span>
         </article>
       `;
 

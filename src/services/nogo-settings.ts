@@ -6,8 +6,18 @@ export const DEFAULT_NOGO_REFUSAL_MESSAGE =
 
 export const NoGoSettingsSchema = z.object({
   enabled: z.boolean().default(true),
-  requiredPhrase: z.string().max(160).default(DEFAULT_NOGO_REQUIRED_PHRASE),
-  refusalMessage: z.string().max(1000).default(DEFAULT_NOGO_REFUSAL_MESSAGE),
+  requiredPhrase: z
+    .string()
+    .trim()
+    .min(1, 'La phrase requise ne peut pas être vide.')
+    .max(160)
+    .default(DEFAULT_NOGO_REQUIRED_PHRASE),
+  refusalMessage: z
+    .string()
+    .trim()
+    .min(1, 'Le message de refus ne peut pas être vide.')
+    .max(1000)
+    .default(DEFAULT_NOGO_REFUSAL_MESSAGE),
 });
 
 export type NoGoSettings = z.infer<typeof NoGoSettingsSchema>;

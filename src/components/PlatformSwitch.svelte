@@ -25,7 +25,7 @@
       'vinted'
         ? 'bg-sky-500 hover:bg-sky-600'
         : 'bg-orange-500 hover:bg-orange-600'}"
-      aria-label="Changer la plateforme source"
+      aria-label={`Changer la plateforme source (actuelle : ${sourcePlatform === 'vinted' ? 'Vinted' : 'LeBonCoin'})`}
       title="Cliquer pour changer la source (Vinted / LeBonCoin)"
     >
       {sourcePlatform === 'vinted' ? 'Vinted' : 'LeBonCoin'}
@@ -52,7 +52,7 @@
       'vinted'
         ? 'bg-sky-500 hover:bg-sky-600'
         : 'bg-orange-500 hover:bg-orange-600'}"
-      aria-label="Changer la plateforme cible"
+      aria-label={`Changer la plateforme cible (actuelle : ${targetPlatform === 'vinted' ? 'Vinted' : 'LeBonCoin'})`}
       title="Cliquer pour changer la cible (Vinted / LeBonCoin)"
     >
       {targetPlatform === 'vinted' ? 'Vinted' : 'LeBonCoin'}

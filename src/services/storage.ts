@@ -53,9 +53,22 @@ export async function addToHistory(listing: NormalizedListing): Promise<void> {
 
 export async function getSourcePlatform(): Promise<Platform> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return 'vinted';
-  const result = await chrome.storage.local.get(STORAGE_KEYS.SOURCE_PLATFORM);
+  const result = await chrome.storage.local.get([
+    STORAGE_KEYS.SOURCE_PLATFORM,
+    STORAGE_KEYS.TARGET_PLATFORM,
+    STORAGE_KEYS.CURRENT_LISTING,
+  ]);
   const parsed = PlatformSchema.safeParse(result[STORAGE_KEYS.SOURCE_PLATFORM]);
-  return parsed.success ? parsed.data : 'vinted';
+  if (parsed.success) return parsed.data;
+
+  const storedListing = NormalizedListingSchema.safeParse(result[STORAGE_KEYS.CURRENT_LISTING]);
+  if (storedListing.success) return storedListing.data.source;
+
+  const targetParsed = PlatformSchema.safeParse(result[STORAGE_KEYS.TARGET_PLATFORM]);
+  if (targetParsed.success) {
+    return targetParsed.data === 'vinted' ? 'leboncoin' : 'vinted';
+  }
+  return 'vinted';
 }
 
 export async function setSourcePlatform(platform: Platform): Promise<void> {

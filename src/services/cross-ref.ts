@@ -9,20 +9,53 @@ import {
   type Platform,
 } from '../types/listing';
 
-export const CatalogEntrySchema = z.object({
-  key: z.string().min(1),
-  platform: PlatformSchema,
-  platformItemId: z.string().min(1),
-  url: z.string().url(),
-  title: z.string().min(1),
-  price: z.number().nonnegative(),
-  status: ListingStatusSchema.default('active'),
-  photosCount: z.number().int().nonnegative().default(0),
-  coverUrl: z.string().optional(),
-  competitorRef: CompetitorRefSchema.optional(),
-  updatedAt: z.string(),
-  listing: NormalizedListingSchema.optional(),
-});
+const SUPPORTED_VINTED_HOST_RE = /^(?:www\.)?vinted\.(?:fr|com|es|it|de|be|nl|pt|lt)$/i;
+const SUPPORTED_LEBONCOIN_HOST_RE = /^(?:www\.)?leboncoin\.fr$/i;
+
+export function isSupportedPlatformUrl(rawUrl: string, platform: Platform): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    return platform === 'vinted'
+      ? SUPPORTED_VINTED_HOST_RE.test(parsed.hostname)
+      : SUPPORTED_LEBONCOIN_HOST_RE.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function getSafeVintedNewItemUrl(originalUrl?: string): string {
+  if (originalUrl && isSupportedPlatformUrl(originalUrl, 'vinted')) {
+    const parsed = new URL(originalUrl);
+    return `${parsed.origin}/items/new`;
+  }
+  return 'https://www.vinted.fr/items/new';
+}
+
+export const CatalogEntrySchema = z
+  .object({
+    key: z.string().min(1),
+    platform: PlatformSchema,
+    platformItemId: z.string().min(1),
+    url: z.string().url(),
+    title: z.string().min(1),
+    price: z.number().nonnegative(),
+    status: ListingStatusSchema.default('active'),
+    photosCount: z.number().int().nonnegative().default(0),
+    coverUrl: z.string().optional(),
+    competitorRef: CompetitorRefSchema.optional(),
+    updatedAt: z.string(),
+    listing: NormalizedListingSchema.optional(),
+  })
+  .superRefine((entry, ctx) => {
+    if (!isSupportedPlatformUrl(entry.url, entry.platform)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['url'],
+        message: `URL must use HTTPS on a supported ${entry.platform} domain`,
+      });
+    }
+  });
 export type CatalogEntry = z.infer<typeof CatalogEntrySchema>;
 
 export const ManualLinkSchema = z.object({
@@ -33,7 +66,12 @@ export const ManualLinkSchema = z.object({
 export type ManualLink = z.infer<typeof ManualLinkSchema>;
 
 export type ComparisonState =
-  'sold_conflict' | 'price_diff' | 'synced' | 'vinted_only' | 'leboncoin_only';
+  | 'sold_conflict'
+  | 'availability_diff'
+  | 'price_diff'
+  | 'synced'
+  | 'vinted_only'
+  | 'leboncoin_only';
 
 export type ComparisonMatchSource = 'manual' | 'ref_tag' | 'title_suggestion' | 'unmatched';
 
@@ -50,6 +88,7 @@ export interface ComparisonPair {
 export interface ComparisonSummary {
   totalPairs: number;
   soldConflicts: number;
+  availabilityDiffs: number;
   priceDiffs: number;
   vintedOnly: number;
   leboncoinOnly: number;
@@ -106,11 +145,26 @@ export function isRateLimitedOrBlockedDocument(doc: Document = document): boolea
 
 export function extractPlatformItemId(url: string, platform: Platform): string | null {
   if (!url) return null;
+  let pathname: string;
+  if (url.startsWith('/')) {
+    try {
+      pathname = new URL(url, 'https://saleator.invalid').pathname;
+    } catch {
+      return null;
+    }
+  } else {
+    try {
+      pathname = new URL(url).pathname;
+    } catch {
+      return null;
+    }
+  }
+
   if (platform === 'vinted') {
-    const match = url.match(/\/items\/(\d+)(?:[-/?#]|$)/);
+    const match = pathname.match(/\/items\/(\d+)(?:[-/]|$)/);
     return match?.[1] ?? null;
   }
-  const match = url.match(/\/(?:ad|vi|annonce)\/(?:[^/]+\/)?(\d+)(?:\.html)?(?:[/?#]|$)/);
+  const match = pathname.match(/\/(?:ad|vi|annonce)\/(?:[^/]+\/)?(\d+)(?:\.html)?(?:\/|$)/);
   return match?.[1] ?? null;
 }
 
@@ -209,6 +263,12 @@ function computePairState(vinted?: CatalogEntry, leboncoin?: CatalogEntry): Comp
     ) {
       return 'sold_conflict';
     }
+    if (
+      vinted.status !== leboncoin.status &&
+      (vinted.status === 'active' || leboncoin.status === 'active')
+    ) {
+      return 'availability_diff';
+    }
     if (Math.abs(vinted.price - leboncoin.price) > 0.01) {
       return 'price_diff';
     }
@@ -219,10 +279,11 @@ function computePairState(vinted?: CatalogEntry, leboncoin?: CatalogEntry): Comp
 
 const STATE_SORT_PRIORITY: Record<ComparisonState, number> = {
   sold_conflict: 0,
-  price_diff: 1,
-  vinted_only: 2,
-  leboncoin_only: 3,
-  synced: 4,
+  availability_diff: 1,
+  price_diff: 2,
+  vinted_only: 3,
+  leboncoin_only: 4,
+  synced: 5,
 };
 
 export function buildComparisonReport(
@@ -338,6 +399,7 @@ export function buildComparisonReport(
   const summary: ComparisonSummary = {
     totalPairs: sortedPairs.length,
     soldConflicts: sortedPairs.filter((p) => p.state === 'sold_conflict').length,
+    availabilityDiffs: sortedPairs.filter((p) => p.state === 'availability_diff').length,
     priceDiffs: sortedPairs.filter((p) => p.state === 'price_diff').length,
     vintedOnly: sortedPairs.filter((p) => p.state === 'vinted_only').length,
     leboncoinOnly: sortedPairs.filter((p) => p.state === 'leboncoin_only').length,

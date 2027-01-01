@@ -95,9 +95,7 @@ export function getLiveDescriptionText(
   if (editor) return editor.value;
 
   if (platform === 'leboncoin') {
-    const descEl =
-      doc.querySelector('[data-qa-id="adview_description_container"] p') ||
-      doc.querySelector('[data-qa-id="adview_description_container"]');
+    const descEl = doc.querySelector('[data-qa-id="adview_description_container"]');
     return descEl?.textContent ?? undefined;
   }
 
@@ -128,6 +126,24 @@ export function insertCompetitorRefIntoEditor(
   return nextValue;
 }
 
+let cachedEntriesRef: CatalogEntry[] | null = null;
+let cachedLinksRef: ManualLink[] | null = null;
+let cachedReport: ReturnType<typeof buildComparisonReport> | null = null;
+
+function getMemoizedComparisonReport(
+  entries: CatalogEntry[],
+  manualLinks: ManualLink[],
+): ReturnType<typeof buildComparisonReport> {
+  if (cachedReport && cachedEntriesRef === entries && cachedLinksRef === manualLinks) {
+    return cachedReport;
+  }
+  const report = buildComparisonReport(entries, manualLinks);
+  cachedEntriesRef = entries;
+  cachedLinksRef = manualLinks;
+  cachedReport = report;
+  return report;
+}
+
 export function computeSyncDisplayForItem(
   platform: Platform,
   platformItemId: string,
@@ -139,7 +155,7 @@ export function computeSyncDisplayForItem(
   const competitorName = competitorPlatform === 'leboncoin' ? 'LeBonCoin' : 'Vinted';
   const localName = platform === 'vinted' ? 'Vinted' : 'LeBonCoin';
 
-  const report = buildComparisonReport(entries, manualLinks);
+  const report = getMemoizedComparisonReport(entries, manualLinks);
   const pair = report.pairs.find((p) =>
     platform === 'vinted'
       ? p.vinted?.platformItemId === platformItemId
@@ -211,11 +227,25 @@ export function computeSyncDisplayForItem(
   if (pair.state === 'sold_conflict') {
     const soldSide = pair.vinted?.status === 'sold' ? 'Vinted' : 'LeBonCoin';
     const activeSide = soldSide === 'Vinted' ? 'LeBonCoin' : 'Vinted';
+    const activeEntry = pair.vinted?.status === 'sold' ? pair.leboncoin : pair.vinted;
     return {
       ok: false,
       tone: 'alert',
       title: `🚨 Synchro ${competitorName} : vendue sur ${soldSide}`,
-      detail: `Encore active sur ${activeSide} (${competitorEntry.price.toFixed(2)} €).`,
+      detail: `Encore active sur ${activeSide} (${(activeEntry?.price ?? competitorEntry.price).toFixed(2)} €).`,
+      competitorUrl: competitorEntry.url,
+      competitorLabel: `Voir sur ${competitorName}`,
+      suggestionPair,
+      refCheck,
+    };
+  }
+
+  if (pair.state === 'availability_diff') {
+    return {
+      ok: false,
+      tone: 'warn',
+      title: `⚠️ Synchro ${competitorName} : disponibilité différente`,
+      detail: `${localName} : ${formatStatusFr(localEntry.status)} • ${competitorName} : ${formatStatusFr(competitorEntry.status)}`,
       competitorUrl: competitorEntry.url,
       competitorLabel: `Voir sur ${competitorName}`,
       suggestionPair,
@@ -524,7 +554,7 @@ export function computeListSyncStatuses(
   const competitorShort = platform === 'vinted' ? 'LBC' : 'Vinted';
   const competitorName = platform === 'vinted' ? 'LeBonCoin' : 'Vinted';
 
-  const report = buildComparisonReport(entries, manualLinks);
+  const report = getMemoizedComparisonReport(entries, manualLinks);
   const pairByLocalId = new Map<string, (typeof report.pairs)[number]>();
   for (const pair of report.pairs) {
     const local = platform === 'vinted' ? pair.vinted : pair.leboncoin;

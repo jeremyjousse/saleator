@@ -140,6 +140,7 @@ describe('buildComparisonReport', () => {
     expect(report.summary).toEqual({
       totalPairs: 4,
       soldConflicts: 1,
+      availabilityDiffs: 0,
       priceDiffs: 1,
       vintedOnly: 1,
       leboncoinOnly: 0,

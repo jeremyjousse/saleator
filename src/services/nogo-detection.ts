@@ -14,7 +14,7 @@ export function hasRequiredPhrase(text: string, phrase: string): boolean {
 
 export function findListingEditor(doc: Document = document): HTMLTextAreaElement | null {
   return doc.querySelector<HTMLTextAreaElement>(
-    'textarea[name*="description" i], textarea[id*="description" i], textarea[data-testid="item-description-input"], textarea',
+    'textarea[name*="description" i], textarea[id*="description" i], textarea[data-testid="item-description-input"]',
   );
 }
 
@@ -26,10 +26,15 @@ export function findListingText(doc: Document = document): string {
   return [title?.value ?? '', description?.value ?? ''].join('\n');
 }
 
+const VINTED_GO_SCOPE_SELECTOR =
+  '[data-testid*="delivery" i], [data-testid*="shipping" i], [data-testid*="carrier" i], [data-testid*="order" i], [class*="delivery" i], [class*="shipping" i], [class*="carrier" i]';
+
 export function detectVintedGo(root: Document | Element | DocumentFragment = document): boolean {
-  const target = 'body' in root ? (root.body ?? root) : root;
-  const rawText = target.textContent ?? '';
-  return /\bvinted\s*go\b/.test(rawText.toLocaleLowerCase());
+  const scopedNodes = Array.from(root.querySelectorAll(VINTED_GO_SCOPE_SELECTOR));
+  if (scopedNodes.length === 0) return false;
+  return scopedNodes.some((el) =>
+    /\bvinted\s*go\b/.test((el.textContent ?? '').toLocaleLowerCase()),
+  );
 }
 
 export function isVintedListingEditorPath(pathname: string): boolean {

@@ -13,21 +13,31 @@ import {
   upsertCatalogEntries,
   upsertCatalogEntry,
 } from '../src/services/catalog-storage';
-import { isRateLimitedOrBlockedDocument } from '../src/services/cross-ref';
+import {
+  extractPlatformItemId,
+  formatCompetitorRefTag,
+  isRateLimitedOrBlockedDocument,
+} from '../src/services/cross-ref';
 import { getStoredListing, getTargetPlatform } from '../src/services/storage';
 import {
   findDescriptionEditorForPlatform,
   insertCompetitorRefIntoEditor,
   mountLeboncoinSyncOverlay,
 } from '../src/services/sync-overlay';
-import { formatCompetitorRefTag } from '../src/services/cross-ref';
 
 function isLeboncoinCacheablePath(pathname: string): boolean {
   return (
     pathname.includes('/ad/') ||
     pathname.includes('/vi/') ||
-    /\/annonce\/\d+\/editer/.test(pathname)
+    /\/annonce\/\d+\/editer/.test(pathname) ||
+    /\/annonce\/\d+\.html(?:\/|$)/.test(pathname)
   );
+}
+
+function isOwnLeboncoinListingPage(doc: Document): boolean {
+  const pathname = doc.location?.pathname ?? window.location.pathname;
+  if (/\/annonce\/\d+\/editer/.test(pathname)) return true;
+  return Boolean(doc.querySelector('a[href*="/annonce/"][href*="/editer"]'));
 }
 
 export default defineContentScript({
@@ -91,6 +101,18 @@ export default defineContentScript({
       }
 
       if (message.type === 'INSERT_COMPETITOR_REF') {
+        const currentItemId = extractPlatformItemId(window.location.href, 'leboncoin');
+        if (
+          (message.expectedPlatform && message.expectedPlatform !== 'leboncoin') ||
+          (message.expectedItemId && message.expectedItemId !== currentItemId)
+        ) {
+          sendResponse({
+            success: false,
+            message:
+              "L'onglet actif ne correspond plus à l'annonce sélectionnée. Ouvrez son éditeur avant d'ajouter la référence.",
+          });
+          return true;
+        }
         const editor = findDescriptionEditorForPlatform('leboncoin', document);
         if (!editor) {
           sendResponse({
@@ -128,6 +150,7 @@ function initLeboncoinAutoCache(): void {
     if (cacheTimer) clearTimeout(cacheTimer);
     cacheTimer = setTimeout(() => {
       if (isRateLimitedOrBlockedDocument(document)) return;
+      if (!isOwnLeboncoinListingPage(document)) return;
       if (
         /\/annonce\/\d+\/editer/.test(window.location.pathname) &&
         !(
@@ -152,16 +175,6 @@ function initLeboncoinAutoCache(): void {
   };
 
   scheduleCache(500);
-
-  document.addEventListener(
-    'input',
-    () => {
-      if (/\/annonce\/\d+\/editer/.test(window.location.pathname)) {
-        scheduleCache(800);
-      }
-    },
-    { passive: true },
-  );
 
   window.addEventListener('popstate', () => scheduleCache(500), { passive: true });
 

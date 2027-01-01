@@ -46,7 +46,13 @@
   import { sendMessageToActiveTab } from '../services/messaging';
 
   type FilterMode =
-    'all' | 'sold_conflict' | 'price_diff' | 'vinted_only' | 'leboncoin_only' | 'synced';
+    | 'all'
+    | 'sold_conflict'
+    | 'availability_diff'
+    | 'price_diff'
+    | 'vinted_only'
+    | 'leboncoin_only'
+    | 'synced';
 
   interface Props {
     currentListing: NormalizedListing | null;
@@ -219,6 +225,8 @@
         type: 'INSERT_COMPETITOR_REF',
         competitorPlatform,
         competitorId,
+        expectedPlatform: currentListing?.source,
+        expectedItemId: activeItemId ?? undefined,
       });
 
       if (response?.success) {
@@ -339,6 +347,11 @@
         return {
           label: 'À retirer !',
           classes: 'bg-rose-600 text-white',
+        };
+      case 'availability_diff':
+        return {
+          label: 'Statut ≠',
+          classes: 'bg-indigo-600 text-white',
         };
       case 'price_diff':
         return {
@@ -552,6 +565,8 @@
             <span class="text-[11px] font-semibold text-gray-600 dark:text-gray-300">
               {#if activePair.state === 'sold_conflict'}
                 ⚠️ Vendue d'un côté, encore active de l'autre !
+              {:else if activePair.state === 'availability_diff'}
+                ⚠️ Statut de disponibilité différent entre les deux sites
               {:else if activePair.state === 'price_diff'}
                 Écart de prix : {activePair.priceDiff} € (Vinted − LBC)
               {:else}
@@ -570,14 +585,16 @@
                 Supprimer des stocks
               </button>
 
-              <button
-                type="button"
-                onclick={() => activePair && handleUnlink(activePair)}
-                class="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-white/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:text-rose-600 text-[11px] font-semibold"
-              >
-                <Link2Off class="size-3" />
-                Délier
-              </button>
+              {#if activePair.matchSource === 'manual'}
+                <button
+                  type="button"
+                  onclick={() => activePair && handleUnlink(activePair)}
+                  class="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-white/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:text-rose-600 text-[11px] font-semibold"
+                >
+                  <Link2Off class="size-3" />
+                  Supprimer le lien manuel
+                </button>
+              {/if}
             </div>
           </div>
         {:else}
@@ -625,6 +642,8 @@
                   type="button"
                   disabled={!selectedLinkTargetId}
                   onclick={handleLinkActiveWithSelected}
+                  aria-label="Lier à l'annonce sélectionnée"
+                  title="Lier à l'annonce sélectionnée"
                   class="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] disabled:opacity-50"
                 >
                   <Link2 class="size-3.5" />
@@ -699,6 +718,16 @@
               : 'bg-gray-100 dark:bg-gray-800 text-gray-500'}"
         >
           À retirer ({report.summary.soldConflicts})
+        </button>
+        <button
+          type="button"
+          onclick={() => (activeFilter = 'availability_diff')}
+          class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors {activeFilter ===
+          'availability_diff'
+            ? 'bg-indigo-600 text-white'
+            : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'}"
+        >
+          Statut ≠ ({report.summary.availabilityDiffs})
         </button>
         <button
           type="button"
@@ -935,9 +964,11 @@
 
                 {#if pair.state === 'vinted_only' && pair.vinted?.listing}
                   {@const cachedListing = pair.vinted.listing}
+                  {@const currentPrice = pair.vinted.price}
                   <button
                     type="button"
-                    onclick={() => oncrosspost(cachedListing, 'leboncoin')}
+                    onclick={() =>
+                      oncrosspost({ ...cachedListing, price: currentPrice }, 'leboncoin')}
                     class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-[10px] font-bold"
                   >
                     <ArrowLeftRight class="size-3" />
@@ -945,9 +976,10 @@
                   </button>
                 {:else if pair.state === 'leboncoin_only' && pair.leboncoin?.listing}
                   {@const cachedListing = pair.leboncoin.listing}
+                  {@const currentPrice = pair.leboncoin.price}
                   <button
                     type="button"
-                    onclick={() => oncrosspost(cachedListing, 'vinted')}
+                    onclick={() => oncrosspost({ ...cachedListing, price: currentPrice }, 'vinted')}
                     class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-[10px] font-bold"
                   >
                     <ArrowLeftRight class="size-3" />

@@ -233,13 +233,30 @@
       await setStoredListing(snapshot);
       await setTargetPlatform(targetPlatform);
 
-      await chrome.runtime.sendMessage({
+      const response: unknown = await chrome.runtime.sendMessage({
         type: 'OPEN_TARGET_PLATFORM',
         target: targetPlatform,
         listing: snapshot,
       });
 
-      statusMessage = 'Page cible ouverte. Cliquez sur la pastille flottante pour remplir !';
+      if (
+        response &&
+        typeof response === 'object' &&
+        'success' in response &&
+        response.success === true
+      ) {
+        statusMessage = 'Page cible ouverte. Cliquez sur la pastille flottante pour remplir !';
+      } else {
+        const errMsg =
+          response &&
+          typeof response === 'object' &&
+          'error' in response &&
+          typeof response.error === 'string'
+            ? response.error
+            : 'Impossible d’ouvrir la plateforme cible.';
+        errorMessage = `Erreur de transfert: ${errMsg}`;
+        statusMessage = null;
+      }
     } catch (err) {
       errorMessage = `Erreur de transfert: ${err instanceof Error ? err.message : String(err)}`;
       statusMessage = null;
@@ -257,15 +274,32 @@
 
     try {
       const snapshot = $state.snapshot(currentListing);
-      sourcePlatform = 'vinted';
-      targetPlatform = 'vinted';
 
-      await chrome.runtime.sendMessage({
+      const response: unknown = await chrome.runtime.sendMessage({
         type: 'DUPLICATE_VINTED_LISTING',
         listing: snapshot,
       });
 
-      statusMessage = 'Nouvel onglet Vinted ouvert. Cliquez sur la pastille pour tout remplir !';
+      if (
+        response &&
+        typeof response === 'object' &&
+        'success' in response &&
+        response.success === true
+      ) {
+        sourcePlatform = 'vinted';
+        targetPlatform = 'vinted';
+        statusMessage = 'Nouvel onglet Vinted ouvert. Cliquez sur la pastille pour tout remplir !';
+      } else {
+        const errMsg =
+          response &&
+          typeof response === 'object' &&
+          'error' in response &&
+          typeof response.error === 'string'
+            ? response.error
+            : 'Impossible de dupliquer l’annonce.';
+        errorMessage = `Erreur de duplication: ${errMsg}`;
+        statusMessage = null;
+      }
     } catch (err) {
       errorMessage = `Erreur de duplication: ${err instanceof Error ? err.message : String(err)}`;
       statusMessage = null;
@@ -321,6 +355,11 @@
   async function handleInsertRefOnActiveTab(competitorPlatform: Platform, competitorId: string) {
     errorMessage = null;
     try {
+      const expectedItemId = currentListing
+        ? (currentListing.platformItemId ??
+          extractPlatformItemId(currentListing.originalUrl, currentListing.source) ??
+          undefined)
+        : undefined;
       const response = await sendMessageToActiveTab<{
         success: boolean;
         message?: string;
@@ -328,6 +367,8 @@
         type: 'INSERT_COMPETITOR_REF',
         competitorPlatform,
         competitorId,
+        expectedPlatform: currentListing?.source,
+        expectedItemId,
       });
 
       if (response?.success) {

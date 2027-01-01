@@ -31,12 +31,16 @@ describe('NoGo Detection & Paths', () => {
     );
   });
 
-  it('detects Vinted Go mentions in page text', () => {
+  it('detects Vinted Go mentions only inside delivery or order UI', () => {
     const doc = document.implementation.createHTMLDocument('Inbox');
-    doc.body.innerHTML = '<div>Livraison Vinted Go sélectionnée</div>';
+    doc.body.innerHTML = '<div>Je n’utilise pas Vinted Go</div>';
+    expect(detectVintedGo(doc)).toBe(false);
+
+    doc.body.innerHTML =
+      '<div data-testid="delivery-method">Livraison Vinted Go sélectionnée</div>';
     expect(detectVintedGo(doc)).toBe(true);
 
-    doc.body.innerHTML = '<div>Livraison Mondial Relay</div>';
+    doc.body.innerHTML = '<div data-testid="delivery-method">Livraison Mondial Relay</div>';
     expect(detectVintedGo(doc)).toBe(false);
   });
 
@@ -184,7 +188,7 @@ describe('Vinted Overlays (NoGo + Duplication)', () => {
     });
 
     document.body.innerHTML = `
-      <div>Mode de livraison : Vinted Go</div>
+      <div data-testid="delivery-method">Mode de livraison : Vinted Go</div>
       <textarea name="message" placeholder="Votre message"></textarea>
     `;
 
