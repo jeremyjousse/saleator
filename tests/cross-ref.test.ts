@@ -4,8 +4,12 @@ import {
   computeTitleSimilarity,
   extractPlatformItemId,
   formatCompetitorRefTag,
+  matchesCatalogEntrySearch,
   matchesComparisonSearch,
   parseCompetitorRef,
+  remapCrossReferenceLinks,
+  sortCatalogEntriesOldestFirst,
+  filterRenewableCatalogEntries,
   upsertCompetitorRefInDescription,
   type CatalogEntry,
   type ComparisonPair,
@@ -60,6 +64,140 @@ describe('Cross-Reference Helpers', () => {
       computeTitleSimilarity('Veste en cuir vintage Taille M', 'Veste en cuir vintage taille M'),
     ).toBe(1);
     expect(computeTitleSimilarity('Sorbetière Magimix', 'Vélo de route Carbon')).toBe(0);
+  });
+});
+
+describe('Renewer helpers', () => {
+  const makeEntry = (
+    overrides: Partial<CatalogEntry> & { platform: 'vinted' | 'leboncoin'; platformItemId: string },
+  ): CatalogEntry => ({
+    key: `${overrides.platform}:${overrides.platformItemId}`,
+    url:
+      overrides.platform === 'vinted'
+        ? `https://www.vinted.fr/items/${overrides.platformItemId}`
+        : `https://www.leboncoin.fr/ad/autres/${overrides.platformItemId}`,
+    title: 'Article test',
+    price: 30,
+    status: 'active',
+    photosCount: 2,
+    updatedAt: '2026-12-26T10:00:00.000Z',
+    ...overrides,
+  });
+
+  it('sorts oldest first and filters by website', () => {
+    const entries = [
+      makeEntry({
+        platform: 'vinted',
+        platformItemId: '300',
+        listing: {
+          id: 'vinted-300',
+          source: 'vinted',
+          originalUrl: 'https://www.vinted.fr/items/300',
+          platformItemId: '300',
+          title: 'Plus récent',
+          description: '',
+          price: 30,
+          currency: 'EUR',
+          condition: 'very_good',
+          category: { sourceCategory: 'Autre', normalized: 'other' },
+          photos: [{ url: 'https://img.vinted.net/300.jpg', isCover: true }],
+          createdAt: '2026-12-28T10:00:00.000Z',
+        },
+      }),
+      makeEntry({
+        platform: 'leboncoin',
+        platformItemId: '100',
+        updatedAt: '2026-12-25T10:00:00.000Z',
+      }),
+      makeEntry({
+        platform: 'vinted',
+        platformItemId: '200',
+        updatedAt: '2026-12-27T10:00:00.000Z',
+      }),
+    ];
+
+    expect(sortCatalogEntriesOldestFirst(entries).map((entry) => entry.platformItemId)).toEqual([
+      '100',
+      '200',
+      '300',
+    ]);
+    expect(
+      filterRenewableCatalogEntries(entries, 'vinted').map((entry) => entry.platformItemId),
+    ).toEqual(['300', '200']);
+  });
+
+  it('falls back to cache timestamp when publication date is unavailable', () => {
+    const entries = [
+      makeEntry({
+        platform: 'leboncoin',
+        platformItemId: '100',
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+      makeEntry({
+        platform: 'leboncoin',
+        platformItemId: '200',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+      }),
+    ];
+
+    expect(sortCatalogEntriesOldestFirst(entries).map((entry) => entry.platformItemId)).toEqual([
+      '100',
+      '200',
+    ]);
+  });
+
+  it('excludes sold and paused listings from both website filters', () => {
+    const entries = [
+      makeEntry({ platform: 'vinted', platformItemId: '100', status: 'active' }),
+      makeEntry({ platform: 'vinted', platformItemId: '200', status: 'sold' }),
+      makeEntry({ platform: 'leboncoin', platformItemId: '300', status: 'paused' }),
+      makeEntry({ platform: 'leboncoin', platformItemId: '400', status: 'reserved' }),
+    ];
+
+    expect(
+      filterRenewableCatalogEntries(entries, 'vinted').map((entry) => entry.platformItemId),
+    ).toEqual(['100']);
+    expect(
+      filterRenewableCatalogEntries(entries, 'leboncoin').map((entry) => entry.platformItemId),
+    ).toEqual(['400']);
+  });
+
+  it('searches listing titles and numbers without case or accent sensitivity', () => {
+    const entry = makeEntry({
+      platform: 'vinted',
+      platformItemId: '12345678',
+      title: 'Sorbetière Magimix',
+    });
+
+    expect(matchesCatalogEntrySearch(entry, '  MAGIMIX sorbetiere  ')).toBe(true);
+    expect(matchesCatalogEntrySearch(entry, '3456')).toBe(true);
+    expect(matchesCatalogEntrySearch(entry, 'velo')).toBe(false);
+    expect(matchesCatalogEntrySearch(entry, '   ')).toBe(true);
+  });
+
+  it('remaps manual links and competitor references to renewed IDs', () => {
+    const oldEntry = makeEntry({
+      platform: 'vinted',
+      platformItemId: '100',
+      competitorRef: { platform: 'leboncoin', id: '200' },
+    });
+    const counterpart = makeEntry({
+      platform: 'leboncoin',
+      platformItemId: '200',
+      competitorRef: { platform: 'vinted', id: '100' },
+    });
+
+    const remapped = remapCrossReferenceLinks(
+      [oldEntry, counterpart],
+      [{ vintedId: '100', leboncoinId: '200', createdAt: '2026-12-26T10:00:00.000Z' }],
+      { oldPlatform: 'vinted', oldId: '100', newPlatform: 'vinted', newId: '999' },
+    );
+
+    expect(remapped.manualLinks).toEqual([
+      { vintedId: '999', leboncoinId: '200', createdAt: '2026-12-26T10:00:00.000Z' },
+    ]);
+    expect(remapped.entries[0]?.competitorRef).toEqual({ platform: 'leboncoin', id: '200' });
+    expect(remapped.entries[1]?.competitorRef).toEqual({ platform: 'vinted', id: '999' });
   });
 });
 

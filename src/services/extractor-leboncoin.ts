@@ -12,6 +12,17 @@ import {
   type CatalogEntry,
 } from './cross-ref';
 
+export function isLeboncoinListingDisabled(doc: Document = document): boolean {
+  const url = doc.location?.href ?? window.location.href;
+  if (!extractPlatformItemId(url, 'leboncoin') || isRateLimitedOrBlockedDocument(doc)) return false;
+  return Array.from(doc.querySelectorAll('h1, h2')).some(
+    (heading) =>
+      !heading.closest(
+        'header, nav, footer, aside, [data-qa-id*="similar"], [data-qa-id="adcard"]',
+      ) && /^cette annonce est désactivée$/i.test(heading.textContent?.trim() ?? ''),
+  );
+}
+
 export function isLeboncoinAdPhotoUrl(rawUrl: string): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   if (!rawUrl.startsWith('http')) return false;
@@ -120,7 +131,7 @@ function isInsideIgnoredLeboncoinSection(el: Element): boolean {
 
 export function extractLeboncoinListing(doc: Document = document): NormalizedListing | null {
   try {
-    if (isRateLimitedOrBlockedDocument(doc)) {
+    if (isRateLimitedOrBlockedDocument(doc) || isLeboncoinListingDisabled(doc)) {
       return null;
     }
 

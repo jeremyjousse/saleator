@@ -100,6 +100,94 @@ export interface ComparisonReport {
   summary: ComparisonSummary;
 }
 
+export function sortCatalogEntriesOldestFirst(entries: CatalogEntry[]): CatalogEntry[] {
+  return entries.toSorted((a, b) => {
+    const getTimestamp = (entry: CatalogEntry): number => {
+      const publicationTime = entry.listing ? Date.parse(entry.listing.createdAt) : Number.NaN;
+      const cacheTime = Date.parse(entry.updatedAt);
+      return Number.isNaN(publicationTime)
+        ? Number.isNaN(cacheTime)
+          ? 0
+          : cacheTime
+        : publicationTime;
+    };
+    return getTimestamp(a) - getTimestamp(b);
+  });
+}
+
+export function filterCatalogEntriesByPlatform(
+  entries: CatalogEntry[],
+  platform: Platform,
+): CatalogEntry[] {
+  return entries.filter((entry) => entry.platform === platform);
+}
+
+export function filterRenewableCatalogEntries(
+  entries: CatalogEntry[],
+  platform: Platform,
+): CatalogEntry[] {
+  return entries.filter(
+    (entry) => entry.platform === platform && entry.status !== 'sold' && entry.status !== 'paused',
+  );
+}
+
+export interface CrossReferenceRenewal {
+  oldPlatform: Platform;
+  oldId: string;
+  newPlatform: Platform;
+  newId: string;
+}
+
+export function remapCrossReferenceLinks(
+  entries: CatalogEntry[],
+  manualLinks: ManualLink[],
+  renewal: CrossReferenceRenewal,
+): { entries: CatalogEntry[]; manualLinks: ManualLink[] } {
+  const remapId = (platform: Platform, id: string): string =>
+    platform === renewal.oldPlatform && id === renewal.oldId ? renewal.newId : id;
+
+  const remappedEntries = entries.map((entry) => {
+    const competitorRef =
+      entry.competitorRef?.platform === renewal.oldPlatform &&
+      entry.competitorRef.id === renewal.oldId
+        ? { platform: renewal.newPlatform, id: renewal.newId }
+        : entry.competitorRef;
+
+    const listing =
+      entry.listing &&
+      entry.listing.competitorRef?.platform === renewal.oldPlatform &&
+      entry.listing.competitorRef.id === renewal.oldId
+        ? {
+            ...entry.listing,
+            competitorRef: { platform: renewal.newPlatform, id: renewal.newId },
+          }
+        : entry.listing;
+
+    return {
+      ...entry,
+      competitorRef,
+      listing,
+    };
+  });
+
+  const seenPairs = new Set<string>();
+  const remappedLinks: ManualLink[] = [];
+  for (const link of manualLinks) {
+    const remapped = {
+      ...link,
+      vintedId: remapId('vinted', link.vintedId),
+      leboncoinId: remapId('leboncoin', link.leboncoinId),
+    };
+    const pairKey = `${remapped.vintedId}:${remapped.leboncoinId}`;
+    if (!seenPairs.has(pairKey)) {
+      seenPairs.add(pairKey);
+      remappedLinks.push(remapped);
+    }
+  }
+
+  return { entries: remappedEntries, manualLinks: remappedLinks };
+}
+
 const RATE_LIMIT_TITLE_OR_HEADING_RE =
   /you are rate limited|rate limit(?:ed| exceeded)|too many requests|trop de requ[eê]tes|just a moment|attention required|access denied|vous avez [eé]t[eé] bloqu[eé]/i;
 
@@ -213,22 +301,31 @@ function normalizeSearchText(value: string): string {
     .trim();
 }
 
-export function matchesComparisonSearch(pair: ComparisonPair, query: string): boolean {
+function matchesSearch(values: (string | undefined)[], query: string): boolean {
   const normalizedQuery = normalizeSearchText(query);
   if (!normalizedQuery) return true;
 
   const haystack = normalizeSearchText(
+    values.filter((value): value is string => Boolean(value)).join(' '),
+  );
+
+  return normalizedQuery.split(' ').every((token) => haystack.includes(token));
+}
+
+export function matchesCatalogEntrySearch(entry: CatalogEntry, query: string): boolean {
+  return matchesSearch([entry.title, entry.platformItemId], query);
+}
+
+export function matchesComparisonSearch(pair: ComparisonPair, query: string): boolean {
+  return matchesSearch(
     [
       pair.vinted?.title,
       pair.vinted?.platformItemId,
       pair.leboncoin?.title,
       pair.leboncoin?.platformItemId,
-    ]
-      .filter((value): value is string => Boolean(value))
-      .join(' '),
+    ],
+    query,
   );
-
-  return normalizedQuery.split(' ').every((token) => haystack.includes(token));
 }
 
 export function computeTitleSimilarity(titleA: string, titleB: string): number {

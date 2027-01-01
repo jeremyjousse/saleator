@@ -4,10 +4,12 @@ import {
   ManualLinkSchema,
   extractPlatformItemId,
   parseCompetitorRef,
+  remapCrossReferenceLinks,
   type CatalogEntry,
   type ManualLink,
 } from './cross-ref';
-import type { NormalizedListing } from '../types/listing';
+import { PlatformSchema, type NormalizedListing, type Platform } from '../types/listing';
+import { getStoredHistory, getStoredListing, STORAGE_KEYS } from './storage';
 
 export const CATALOG_ENTRIES_KEY = 'saleator_catalog_entries';
 export const MANUAL_LINKS_KEY = 'saleator_manual_links';
@@ -100,12 +102,24 @@ function mergeCatalogEntry(
   const existingHasRealPhotos = Boolean(existing && !isPlaceholderOnlyPhotos(existing));
   const incomingIsPlaceholder = isPlaceholderOnlyPhotos(validated);
 
-  const mergedListing =
+  let mergedListing =
     isPartialEditSnapshot && incomingIsPlaceholder && existing?.listing && existingHasRealPhotos
       ? validated.listing
         ? { ...validated.listing, photos: existing.listing.photos, status: existing.status }
         : existing.listing
       : (validated.listing ?? existing?.listing);
+
+  if (existing && mergedListing && validated.listing) {
+    const previousDate = existing.listing?.createdAt ?? existing.updatedAt;
+    const previousTime = Date.parse(previousDate);
+    const incomingTime = Date.parse(mergedListing.createdAt);
+    if (
+      Number.isFinite(previousTime) &&
+      (!Number.isFinite(incomingTime) || previousTime < incomingTime)
+    ) {
+      mergedListing = { ...mergedListing, createdAt: previousDate };
+    }
+  }
 
   const mergedStatus =
     isPartialEditSnapshot &&
@@ -263,6 +277,116 @@ export async function removeCatalogEntries(keys: string[]): Promise<CatalogEntry
 
 export async function removeCatalogEntry(key: string): Promise<CatalogEntry[]> {
   return removeCatalogEntries([key]);
+}
+
+export async function removeMissingListing(platform: Platform, itemId: string): Promise<void> {
+  const validatedPlatform = PlatformSchema.parse(platform);
+  const validatedId = z.string().regex(/^\d+$/).parse(itemId);
+  await sendCatalogMutation(
+    { type: 'CATALOG_REMOVE_MISSING_LISTING', platform: validatedPlatform, itemId: validatedId },
+    async () => {
+      if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+        throw new Error('Stockage local indisponible.');
+      }
+      const [map, links, history, current] = await Promise.all([
+        readCatalogMap(),
+        getManualLinks(),
+        getStoredHistory(),
+        getStoredListing(),
+      ]);
+      const matches = (listing: NormalizedListing): boolean =>
+        listing.source === validatedPlatform &&
+        (listing.platformItemId ??
+          extractPlatformItemId(listing.originalUrl, validatedPlatform)) === validatedId;
+      delete map[`${validatedPlatform}:${validatedId}`];
+      await chrome.storage.local.set({
+        [CATALOG_ENTRIES_KEY]: map,
+        [MANUAL_LINKS_KEY]: links.filter(
+          (link) =>
+            (validatedPlatform === 'vinted' ? link.vintedId : link.leboncoinId) !== validatedId,
+        ),
+        [STORAGE_KEYS.HISTORY]: history.filter((listing) => !matches(listing)),
+        ...(current && matches(current) ? { [STORAGE_KEYS.CURRENT_LISTING]: null } : {}),
+      });
+      return true;
+    },
+  );
+}
+
+export async function remapCatalogRenewal(
+  oldEntry: CatalogEntry,
+  newUrl: string,
+  newPlatformItemId: string,
+): Promise<{ entries: CatalogEntry[]; manualLinks: ManualLink[] }> {
+  CatalogEntrySchema.parse(oldEntry);
+  z.string().regex(/^\d+$/).parse(newPlatformItemId);
+  if (extractPlatformItemId(newUrl, oldEntry.platform) !== newPlatformItemId) {
+    throw new Error('L’URL doit correspondre au numéro de la nouvelle annonce.');
+  }
+  if (newPlatformItemId === oldEntry.platformItemId) {
+    throw new Error('La nouvelle annonce doit avoir un numéro différent de l’ancienne.');
+  }
+  return sendCatalogMutation<{ entries: CatalogEntry[]; manualLinks: ManualLink[] }>(
+    {
+      type: 'CATALOG_REMAP_RENEWAL',
+      oldEntry,
+      newUrl,
+      newPlatformItemId,
+    },
+    async () => {
+      const map = await readCatalogMap();
+      const newKey = `${oldEntry.platform}:${newPlatformItemId}`;
+      if (map[newKey]) {
+        throw new Error('Une annonce avec ce numéro existe déjà dans le catalogue.');
+      }
+
+      const now = new Date().toISOString();
+      const newEntry: CatalogEntry = {
+        ...oldEntry,
+        key: newKey,
+        platformItemId: newPlatformItemId,
+        url: newUrl,
+        updatedAt: now,
+        listing: oldEntry.listing
+          ? {
+              ...oldEntry.listing,
+              id: `${oldEntry.platform}-${newPlatformItemId}`,
+              source: oldEntry.platform,
+              originalUrl: newUrl,
+              platformItemId: newPlatformItemId,
+              createdAt: now,
+            }
+          : undefined,
+      };
+      const validated = CatalogEntrySchema.parse(newEntry);
+      delete map[oldEntry.key];
+      delete map[`${oldEntry.platform}:${oldEntry.platformItemId}`];
+      map[validated.key] = validated;
+
+      const currentLinks = await getManualLinks();
+      const remapped = remapCrossReferenceLinks(Object.values(map), currentLinks, {
+        oldPlatform: oldEntry.platform,
+        oldId: oldEntry.platformItemId,
+        newPlatform: oldEntry.platform,
+        newId: newPlatformItemId,
+      });
+
+      const remappedMap: Record<string, CatalogEntry> = {};
+      for (const entry of remapped.entries) remappedMap[entry.key] = entry;
+
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        await chrome.storage.local.set({
+          [CATALOG_ENTRIES_KEY]: remappedMap,
+          [MANUAL_LINKS_KEY]: remapped.manualLinks,
+        });
+      }
+
+      return {
+        entries: remapped.entries,
+        manualLinks: remapped.manualLinks,
+      };
+    },
+  );
 }
 
 export async function clearCatalog(): Promise<void> {

@@ -16,6 +16,7 @@ import {
   NOGO_LISTING_HOST_ID,
   NOGO_MESSAGE_HOST_ID,
   VINTED_DUPLICATE_HOST_ID,
+  VINTED_MISSING_HOST_ID,
   mountVintedOverlays,
 } from '../src/services/vinted-overlays';
 
@@ -102,6 +103,55 @@ describe('Vinted Overlays (NoGo + Duplication)', () => {
     cleanup = null;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('replaces normal CTAs on a missing item page and requires cleanup confirmation', async () => {
+    history.replaceState(null, '', '/items/123');
+    const store: Record<string, unknown> = {
+      saleator_catalog_entries: {
+        'vinted:123': {
+          key: 'vinted:123',
+          platform: 'vinted',
+          platformItemId: '123',
+          url: 'https://www.vinted.fr/items/123',
+          title: 'Livre',
+          price: 2,
+          status: 'active',
+          photosCount: 0,
+          updatedAt: '2026-12-26T10:00:00.000Z',
+        },
+      },
+    };
+    const set = vi.fn(async (values: Record<string, unknown>) => {
+      Object.assign(store, values);
+    });
+    vi.stubGlobal('chrome', {
+      storage: {
+        local: {
+          get: vi.fn(async (key: string) => ({ [key]: store[key] })),
+          set,
+        },
+      },
+    });
+    document.body.innerHTML = '<h1>Page not found</h1>';
+    const controller = mountVintedOverlays(document);
+    cleanup = controller.destroy;
+    await controller.refresh();
+    expect(document.getElementById(VINTED_DUPLICATE_HOST_ID)).toBeNull();
+    expect(document.getElementById('saleator-vinted-sync-card')).toBeNull();
+    const button = document
+      .getElementById(VINTED_MISSING_HOST_ID)
+      ?.shadowRoot?.querySelector('button');
+    expect(button).toBeTruthy();
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    button?.click();
+    expect(set).not.toHaveBeenCalled();
+    button?.click();
+    await vi.waitFor(() => expect(store.saleator_catalog_entries).toEqual({}));
+    document.body.innerHTML = '<h1>Livre</h1>';
+    await controller.refresh();
+    expect(document.getElementById(VINTED_MISSING_HOST_ID)).toBeNull();
+    expect(document.getElementById(VINTED_DUPLICATE_HOST_ID)).not.toBeNull();
   });
 
   it('shows French safeguard card on /items/edit and inserts phrase on confirmation', async () => {

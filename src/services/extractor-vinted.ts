@@ -225,29 +225,53 @@ function extractPhotosFromScripts(doc: Document): string[] {
 }
 
 function detectVintedListingStatus(doc: Document): ListingStatus {
-  const statusEl = doc.querySelector(
-    '[data-testid="item-status--sold"], [data-testid*="item-status"], [data-testid="item-box-status"]',
+  const statusElements = doc.querySelectorAll(
+    '[data-testid*="item-status"], [data-testid="item-box-status"], ' +
+      '[data-testid="item-sold-banner"], .item-box__sold',
   );
-  const statusText = statusEl?.textContent?.toLowerCase() ?? '';
-  if (statusText.includes('vendu') || statusText.includes('sold')) return 'sold';
-  if (statusText.includes('réserv') || statusText.includes('reserv')) return 'reserved';
-  if (
-    statusText.includes('masqu') ||
-    statusText.includes('hidden') ||
-    statusText.includes('pause')
-  ) {
-    return 'paused';
+  for (const element of statusElements) {
+    if (
+      isInsideIgnoredSection(element) ||
+      element.closest(
+        'button, a, [role="button"], [data-testid*="product-item-id-"], [data-testid="grid-item"]',
+      )
+    ) {
+      continue;
+    }
+
+    const status = element.cloneNode(true);
+    if (!(status instanceof Element)) continue;
+    for (const control of status.querySelectorAll('button, a, [role="button"]')) control.remove();
+    const statusText = status.textContent?.toLowerCase() ?? '';
+    if (statusText.includes('vendu') || statusText.includes('sold')) return 'sold';
+    if (statusText.includes('réserv') || statusText.includes('reserv')) return 'reserved';
+    if (
+      statusText.includes('masqu') ||
+      statusText.includes('hidden') ||
+      statusText.includes('pause')
+    ) {
+      return 'paused';
+    }
+    if (element.matches('[data-testid="item-sold-banner"], .item-box__sold')) return 'sold';
   }
-
-  const soldBanner = doc.querySelector('[data-testid="item-sold-banner"], .item-box__sold');
-  if (soldBanner) return 'sold';
-
   return 'active';
+}
+
+export function isVintedListingNotFound(doc: Document = document): boolean {
+  const url = doc.location?.href ?? window.location.href;
+  if (!extractPlatformItemId(url, 'vinted') || isRateLimitedOrBlockedDocument(doc)) return false;
+  return Array.from(doc.querySelectorAll('h1, h2')).some(
+    (heading) =>
+      !isInsideIgnoredSection(heading) &&
+      /^(?:page not found|page introuvable|page non trouvée)$/i.test(
+        heading.textContent?.trim() ?? '',
+      ),
+  );
 }
 
 export function extractVintedListing(doc: Document = document): NormalizedListing | null {
   try {
-    if (isRateLimitedOrBlockedDocument(doc)) {
+    if (isRateLimitedOrBlockedDocument(doc) || isVintedListingNotFound(doc)) {
       return null;
     }
 

@@ -3,6 +3,7 @@ import {
   extractVintedListing,
   hasVintedBuyButton,
   isOwnVintedListingPage,
+  isVintedListingNotFound,
 } from './extractor-vinted';
 import { fillVintedForm } from './form-filler-vinted';
 import {
@@ -15,7 +16,7 @@ import {
   isVintedMessagePath,
 } from './nogo-detection';
 import { loadNoGoSettings, type NoGoSettings } from './nogo-settings';
-import { getStoredListing, getTargetPlatform } from './storage';
+import { getStoredHistory, getStoredListing, getTargetPlatform } from './storage';
 import {
   getCatalogEntries,
   getManualLinks,
@@ -39,12 +40,14 @@ import {
   syncListCardBadges,
 } from './sync-overlay';
 import type { NormalizedListing, Platform } from '../types/listing';
+import { renderMissingListingPopup } from './missing-listing-overlay';
 
 export const NOGO_LISTING_HOST_ID = 'saleator-nogo-listing-check';
 export const NOGO_MESSAGE_HOST_ID = 'saleator-nogo-vinted-go-panel';
 export const VINTED_FILL_HOST_ID = 'saleator-vinted-assistant';
 export const VINTED_DUPLICATE_HOST_ID = 'saleator-vinted-duplicate';
 export const VINTED_LIST_CACHE_HOST_ID = 'saleator-vinted-list-cache-status';
+export const VINTED_MISSING_HOST_ID = 'saleator-vinted-missing-listing';
 export const VINTED_UNCACHED_BADGE_ATTR = LIST_STATUS_BADGE_ATTR;
 
 function createShadowHost(
@@ -114,7 +117,7 @@ function isSaleatorNode(node: Node | null): boolean {
   if (!(node instanceof Element)) return false;
   return Boolean(
     node.closest(
-      `#${NOGO_LISTING_HOST_ID}, #${NOGO_MESSAGE_HOST_ID}, #${VINTED_FILL_HOST_ID}, #${VINTED_DUPLICATE_HOST_ID}, #${VINTED_SYNC_HOST_ID}, #${VINTED_LIST_CACHE_HOST_ID}, [${LIST_STATUS_BADGE_ATTR}]`,
+      `#${VINTED_MISSING_HOST_ID}, #${NOGO_LISTING_HOST_ID}, #${NOGO_MESSAGE_HOST_ID}, #${VINTED_FILL_HOST_ID}, #${VINTED_DUPLICATE_HOST_ID}, #${VINTED_SYNC_HOST_ID}, #${VINTED_LIST_CACHE_HOST_ID}, [${LIST_STATUS_BADGE_ATTR}]`,
     ),
   );
 }
@@ -132,6 +135,9 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
   let targetPlatform: Platform = 'leboncoin';
   let catalogEntries: CatalogEntry[] = [];
   let manualLinks: ManualLink[] = [];
+  let history: NormalizedListing[] = [];
+  let missingHost: HTMLDivElement | null = null;
+  let missingRenderKey = '';
 
   let listingHost: HTMLDivElement | null = null;
   let syncHost: HTMLDivElement | null = null;
@@ -818,6 +824,44 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
   }
 
   function updateUI(): void {
+    if (isVintedListingNotFound(doc)) {
+      listingHost?.remove();
+      syncHost?.remove();
+      duplicateHost?.remove();
+      fillHost?.remove();
+      listCacheHost?.remove();
+      messageHost?.remove();
+      removeListCardBadges(doc);
+      const itemId = extractPlatformItemId(doc.location?.href ?? window.location.href, 'vinted');
+      const cached = catalogEntries.some(
+        (entry) => entry.platform === 'vinted' && entry.platformItemId === itemId,
+      );
+      const matches = (listing: NormalizedListing): boolean =>
+        listing.source === 'vinted' &&
+        (listing.platformItemId ?? extractPlatformItemId(listing.originalUrl, 'vinted')) === itemId;
+      if (
+        !itemId ||
+        !(cached || history.some(matches) || (storedListing && matches(storedListing)))
+      ) {
+        missingHost?.remove();
+        missingHost = null;
+        missingRenderKey = '';
+        return;
+      }
+      if (missingHost?.isConnected && missingRenderKey === itemId) return;
+      const created = createShadowHost(VINTED_MISSING_HOST_ID, doc);
+      missingHost = created.host;
+      missingRenderKey = itemId;
+      renderMissingListingPopup(created.root, {
+        platform: 'vinted',
+        itemId,
+        onremoved: refresh,
+      });
+      return;
+    }
+    missingHost?.remove();
+    missingHost = null;
+    missingRenderKey = '';
     const hasDuplicatePill = renderDuplicatePill();
     const hasFillPill = renderFillPill();
     const hasBottomPill = hasDuplicatePill || hasFillPill;
@@ -829,19 +873,21 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
 
   async function refresh(): Promise<void> {
     try {
-      const [loadedNoGo, loadedListing, loadedTarget, loadedEntries, loadedLinks] =
+      const [loadedNoGo, loadedListing, loadedTarget, loadedEntries, loadedLinks, loadedHistory] =
         await Promise.all([
           loadNoGoSettings(),
           getStoredListing(),
           getTargetPlatform(),
           getCatalogEntries(),
           getManualLinks(),
+          getStoredHistory(),
         ]);
       noGoSettings = loadedNoGo;
       storedListing = loadedListing;
       targetPlatform = loadedTarget;
       catalogEntries = loadedEntries;
       manualLinks = loadedLinks;
+      history = loadedHistory;
 
       if (
         tabBoundListing === null &&
@@ -937,6 +983,7 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
       messageHost?.remove();
       fillHost?.remove();
       duplicateHost?.remove();
+      missingHost?.remove();
     },
   };
 }

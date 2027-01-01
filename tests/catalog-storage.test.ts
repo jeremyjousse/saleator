@@ -9,13 +9,22 @@ import {
   importCatalogJson,
   removeCatalogEntries,
   removeManualLink,
+  remapCatalogRenewal,
+  removeMissingListing,
   saveManualLink,
   upsertCatalogEntries,
 } from '../src/services/catalog-storage';
 import type { NormalizedListing } from '../src/types/listing';
+import {
+  filterRenewableCatalogEntries,
+  sortCatalogEntriesOldestFirst,
+} from '../src/services/cross-ref';
+import { extractVintedListing } from '../src/services/extractor-vinted';
+import { STORAGE_KEYS } from '../src/services/storage';
 
 describe('Catalog Storage', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -110,6 +119,93 @@ describe('Catalog Storage', () => {
     expect(remainingLinks).toEqual([]);
   });
 
+  it('keeps an opened listing at its original age when its cache entry is refreshed', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const oldEntry = catalogEntryFromListing(sampleListing)!;
+    const newerEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'leboncoin-123456',
+      originalUrl: 'https://www.leboncoin.fr/ad/autres/123456',
+      platformItemId: '123456',
+      createdAt: '2026-12-27T10:00:00.000Z',
+    })!;
+    await upsertCatalogEntries([oldEntry, newerEntry]);
+
+    await upsertCatalogEntries([
+      catalogEntryFromListing({
+        ...sampleListing,
+        createdAt: '2026-12-30T10:00:00.000Z',
+      })!,
+    ]);
+
+    const entries = filterRenewableCatalogEntries(await getCatalogEntries(), 'leboncoin');
+    expect(sortCatalogEntriesOldestFirst(entries).map((entry) => entry.platformItemId)).toEqual([
+      '3335528001',
+      '123456',
+    ]);
+  });
+
+  it('preserves the cache timestamp when opening a summary-only listing', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const entry = catalogEntryFromListing(sampleListing)!;
+    await upsertCatalogEntries([
+      { ...entry, listing: undefined, updatedAt: '2026-12-20T10:00:00.000Z' },
+    ]);
+    await upsertCatalogEntries([
+      catalogEntryFromListing({
+        ...sampleListing,
+        createdAt: '2026-12-30T10:00:00.000Z',
+      })!,
+    ]);
+
+    expect((await getCatalogEntries())[0]?.listing?.createdAt).toBe('2026-12-20T10:00:00.000Z');
+  });
+
+  it('keeps an active Vinted listing visible after caching its detail page', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+    const initial = catalogEntryFromListing({
+      ...sampleListing,
+      source: 'vinted',
+      id: 'vinted-12345',
+      platformItemId: '12345',
+      originalUrl: 'https://www.vinted.fr/items/12345-book',
+      status: 'active',
+    })!;
+    await upsertCatalogEntries([initial]);
+
+    const doc = document.implementation.createHTMLDocument('Vinted');
+    Object.defineProperty(doc, 'location', {
+      value: {
+        href: initial.url,
+        pathname: '/items/12345-book',
+        origin: 'https://www.vinted.fr',
+      },
+    });
+    doc.body.innerHTML = `
+      <h1 data-testid="item-title">Livre</h1>
+      <div data-testid="item-status"><button>Marquer comme vendu</button></div>
+      <section data-testid="similar-items">
+        <span data-testid="item-sold-banner">Vendu</span>
+      </section>
+    `;
+    const listing = extractVintedListing(doc);
+    expect(listing).not.toBeNull();
+    if (!listing) throw new Error('Expected an extracted listing');
+    const refreshed = catalogEntryFromListing(listing);
+    expect(refreshed).not.toBeNull();
+    if (!refreshed) throw new Error('Expected a catalog entry');
+    await upsertCatalogEntries([refreshed]);
+
+    expect(filterRenewableCatalogEntries(await getCatalogEntries(), 'vinted')).toEqual([
+      expect.objectContaining({ platformItemId: '12345', status: 'active' }),
+    ]);
+  });
+
   it('removes catalog entries from stock and cleans up associated manual links', async () => {
     const mem = createMemoryChrome();
     vi.stubGlobal('chrome', mem.chrome);
@@ -139,6 +235,133 @@ describe('Catalog Storage', () => {
 
     const entries = await getCatalogEntries();
     expect(entries.map((entry) => entry.key)).toEqual(['vinted:111222']);
+    expect(await getManualLinks()).toEqual([]);
+  });
+
+  it('remaps a renewed listing and its local cross-reference links', async () => {
+    vi.useFakeTimers();
+    const renewalDate = '2027-01-01T10:00:00.000Z';
+    vi.setSystemTime(new Date(renewalDate));
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const vintedEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'vinted-987654',
+      source: 'vinted',
+      originalUrl: 'https://www.vinted.fr/items/987654',
+      platformItemId: '987654',
+      competitorRef: { platform: 'leboncoin', id: '3335528001' },
+    })!;
+    const leboncoinEntry = catalogEntryFromListing({
+      ...sampleListing,
+      competitorRef: { platform: 'vinted', id: '987654' },
+    })!;
+
+    await upsertCatalogEntries([vintedEntry, leboncoinEntry]);
+    await saveManualLink('987654', '3335528001');
+
+    const remapped = await remapCatalogRenewal(
+      vintedEntry,
+      'https://www.vinted.fr/items/999888',
+      '999888',
+    );
+
+    expect(remapped.entries.map((entry) => entry.platformItemId)).toContain('999888');
+    expect(remapped.entries.map((entry) => entry.platformItemId)).not.toContain('987654');
+    expect(remapped.manualLinks).toEqual([
+      expect.objectContaining({ vintedId: '999888', leboncoinId: '3335528001' }),
+    ]);
+    const renewed = remapped.entries.find((entry) => entry.platformItemId === '999888');
+    expect(renewed?.listing?.createdAt).toBe(renewalDate);
+    expect(renewed?.updatedAt).toBe(renewalDate);
+    expect(sortCatalogEntriesOldestFirst(remapped.entries).at(-1)?.key).toBe('vinted:999888');
+  });
+
+  it('rejects an existing destination without changing catalog entries or manual links', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+    const oldEntry = catalogEntryFromListing(sampleListing)!;
+    const existingEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'leboncoin-999888',
+      platformItemId: '999888',
+      originalUrl: 'https://www.leboncoin.fr/ad/ameublement/999888',
+      title: 'Annonce à conserver',
+    })!;
+    await upsertCatalogEntries([oldEntry, existingEntry]);
+    await saveManualLink('987654', oldEntry.platformItemId);
+    const before = structuredClone(mem.store);
+
+    await expect(
+      remapCatalogRenewal(oldEntry, existingEntry.url, existingEntry.platformItemId),
+    ).rejects.toThrow('existe déjà');
+    expect(mem.store).toEqual(before);
+  });
+
+  it.each([
+    ['https://www.leboncoin.fr/ad/ameublement/3335528001', '3335528001', 'différent'],
+    ['https://www.leboncoin.fr/ad/ameublement/999888', '777666', 'correspondre'],
+    ['https://www.leboncoin.fr/ad/ameublement/999888', 'invalid', 'Invalid'],
+    ['https://example.com/ad/ameublement/999888', '999888', 'supported'],
+  ])('rejects invalid renewal destination %s without writes', async (url, id, error) => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+    const oldEntry = catalogEntryFromListing(sampleListing)!;
+    await upsertCatalogEntries([oldEntry]);
+    const before = structuredClone(mem.store);
+
+    await expect(remapCatalogRenewal(oldEntry, url, id)).rejects.toThrow(error);
+    expect(mem.store).toEqual(before);
+  });
+
+  it('removes only the missing Vinted item from catalog, history, selection and manual links', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+    const missing: NormalizedListing = {
+      ...sampleListing,
+      source: 'vinted',
+      platformItemId: '123',
+      originalUrl: 'https://www.vinted.fr/items/123',
+      id: 'vinted-123',
+    };
+    await upsertCatalogEntries([
+      catalogEntryFromListing(missing)!,
+      catalogEntryFromListing(sampleListing)!,
+    ]);
+    mem.store[STORAGE_KEYS.HISTORY] = [missing, sampleListing];
+    mem.store[STORAGE_KEYS.CURRENT_LISTING] = missing;
+    await saveManualLink('123', '3335528001');
+
+    await removeMissingListing('vinted', '123');
+
+    expect((await getCatalogEntries()).map((entry) => entry.key)).toEqual(['leboncoin:3335528001']);
+    expect(mem.store[STORAGE_KEYS.HISTORY]).toEqual([sampleListing]);
+    expect(mem.store[STORAGE_KEYS.CURRENT_LISTING]).toBeNull();
+    expect(await getManualLinks()).toEqual([]);
+  });
+
+  it('removes a disabled LeBonCoin item without removing its Vinted counterpart', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+    const vinted = {
+      ...sampleListing,
+      source: 'vinted' as const,
+      id: 'vinted-123',
+      platformItemId: '123',
+      originalUrl: 'https://www.vinted.fr/items/123',
+    };
+    await upsertCatalogEntries([
+      catalogEntryFromListing(sampleListing)!,
+      catalogEntryFromListing(vinted)!,
+    ]);
+    mem.store[STORAGE_KEYS.HISTORY] = [sampleListing, vinted];
+    mem.store[STORAGE_KEYS.CURRENT_LISTING] = vinted;
+    await saveManualLink('123', '3335528001');
+    await removeMissingListing('leboncoin', '3335528001');
+    expect((await getCatalogEntries()).map((entry) => entry.key)).toEqual(['vinted:123']);
+    expect(mem.store[STORAGE_KEYS.HISTORY]).toEqual([vinted]);
+    expect(mem.store[STORAGE_KEYS.CURRENT_LISTING]).toEqual(vinted);
     expect(await getManualLinks()).toEqual([]);
   });
 
