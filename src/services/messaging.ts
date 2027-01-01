@@ -2,8 +2,12 @@ import type { NormalizedListing, Platform } from '../types/listing';
 
 export type ExtensionMessage =
   | { type: 'EXTRACT_LISTING' }
+  | { type: 'SCAN_CATALOG_LIST' }
+  | { type: 'INSERT_COMPETITOR_REF'; competitorPlatform: Platform; competitorId: string }
   | { type: 'FILL_FORM'; listing: NormalizedListing; step?: 'title' | 'photos' | 'details' }
   | { type: 'OPEN_TARGET_PLATFORM'; target: Platform; listing: NormalizedListing }
+  | { type: 'DUPLICATE_VINTED_LISTING'; listing: NormalizedListing }
+  | { type: 'DOWNLOAD_IMAGES'; urls: string[] }
   | { type: 'PING' };
 
 export type ExtensionResponse =

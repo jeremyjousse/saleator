@@ -4,10 +4,12 @@ Saleator is a Chrome extension (Manifest V3) for bidirectional cross-posting bet
 
 ## Features
 
-- **Bidirectional Cross-Posting**: Duplicate listings from Vinted to LeBonCoin, or from LeBonCoin to Vinted.
+- **Bidirectional Cross-Posting & Vinted Duplication**: Duplicate listings from Vinted to LeBonCoin, LeBonCoin to Vinted, or Vinted to Vinted.
+- **Vinted ⇄ LeBonCoin Stock Comparator**: Cache visited or edited listings (`/annonce/<id>/editer`, `/items/<id>/edit`), match pairs via `[REF:L...]` / `[REF:V...]` tags or manual links, and spot price gaps or sold conflicts.
+- **Vinted Go Safeguards**: Check Vinted listings for a required disclaimer phrase and detect Vinted Go deliveries in Vinted messages without sending messages or canceling orders automatically.
 - **Bento Dashboard Side Panel**: A modern, rounded side panel UI built with Svelte 5 and Tailwind CSS v4.
 - **Dark Mode Support**: Seamless toggle between light and dark themes.
-- **Automated Extraction**: Reads title, description, price, condition, brand, size, and photo URLs from the active tab.
+- **Automated Extraction**: Reads title, description, price, condition, brand, size, color, and photo URLs from the active tab.
 - **Photo Downloader & Injection**: Converts remote photo URLs into Blobs and injects them directly into file upload inputs.
 - **Smart Mapping**: Maps categories and item conditions automatically between Vinted and LeBonCoin taxonomies.
 - **Listing History**: Preserves recently extracted listings for quick reuse.
@@ -87,6 +89,19 @@ LeBonCoin uses a step-by-step deposit wizard:
 3. **Step 2 (Photos)**: The floating button automatically updates to **📸 Déposer les X photos** (or click **2. Photos** in the Side Panel). Saleator injects all photos into the dropzone. Click **Continuer**.
 4. **Step 3 (Details & Price)**: The floating button updates to **📝 Remplir Description & Prix** (or click **3. Détails** in the Side Panel). Saleator fills the description and price.
 5. Review your listing and submit when ready.
+
+### 4. Duplicate a Vinted Listing
+
+1. Open any item page on Vinted.
+2. Click the floating **Dupliquer sur Vinted** button on the page, or click **Dupliquer sur Vinted** in the Side Panel.
+3. Saleator opens a new `/items/new` tab with the listing photos and details queued.
+4. Click the floating **Remplir avec Saleator** button on `/items/new` to inject photos and form fields.
+
+### 5. Vinted Go Safeguards
+
+1. Open the **Protection Vinted Go** card in the Side Panel to enable checks and configure the required phrase and refusal message.
+2. On Vinted `/new`, `/edit`, and `/dressing` pages, Saleator verifies that the required phrase appears and offers human-confirmed insertion or clipboard copy.
+3. On Vinted `/inbox` and `/messages` pages, Saleator detects `Vinted Go` text and offers human-confirmed refusal message pre-fill without auto-sending or auto-canceling.
 
 ## Project Structure
 

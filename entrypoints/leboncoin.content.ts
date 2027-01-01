@@ -1,11 +1,34 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
-import { extractLeboncoinListing } from '../src/services/extractor-leboncoin';
+import {
+  extractLeboncoinListEntries,
+  extractLeboncoinListing,
+} from '../src/services/extractor-leboncoin';
 import {
   fillLeboncoinForm,
   detectLeboncoinStep,
   type LeboncoinWizardStep,
 } from '../src/services/form-filler-leboncoin';
+import {
+  catalogEntryFromListing,
+  upsertCatalogEntries,
+  upsertCatalogEntry,
+} from '../src/services/catalog-storage';
+import { isRateLimitedOrBlockedDocument } from '../src/services/cross-ref';
 import { getStoredListing, getTargetPlatform } from '../src/services/storage';
+import {
+  findDescriptionEditorForPlatform,
+  insertCompetitorRefIntoEditor,
+  mountLeboncoinSyncOverlay,
+} from '../src/services/sync-overlay';
+import { formatCompetitorRefTag } from '../src/services/cross-ref';
+
+function isLeboncoinCacheablePath(pathname: string): boolean {
+  return (
+    pathname.includes('/ad/') ||
+    pathname.includes('/vi/') ||
+    /\/annonce\/\d+\/editer/.test(pathname)
+  );
+}
 
 export default defineContentScript({
   matches: ['*://*.leboncoin.fr/*'],
@@ -20,6 +43,8 @@ export default defineContentScript({
       if (message.type === 'EXTRACT_LISTING') {
         const listing = extractLeboncoinListing(document);
         if (listing) {
+          const entry = catalogEntryFromListing(listing);
+          if (entry) void upsertCatalogEntry(entry);
           sendResponse({ success: true, listing });
         } else {
           sendResponse({
@@ -30,6 +55,33 @@ export default defineContentScript({
         return true;
       }
 
+      if (message.type === 'SCAN_CATALOG_LIST') {
+        (async () => {
+          try {
+            if (isLeboncoinCacheablePath(window.location.pathname)) {
+              const listing = extractLeboncoinListing(document);
+              const entry = listing ? catalogEntryFromListing(listing) : null;
+              if (entry) {
+                await upsertCatalogEntry(entry);
+                sendResponse({ success: true, count: 1, platform: 'leboncoin' });
+                return;
+              }
+            }
+            const entries = extractLeboncoinListEntries(document);
+            if (entries.length > 0) {
+              await upsertCatalogEntries(entries);
+            }
+            sendResponse({ success: true, count: entries.length, platform: 'leboncoin' });
+          } catch (err) {
+            sendResponse({
+              success: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        return true;
+      }
+
       if (message.type === 'FILL_FORM') {
         (async () => {
           const result = await fillLeboncoinForm(message.listing, document, message.step);
@@ -37,13 +89,108 @@ export default defineContentScript({
         })();
         return true;
       }
+
+      if (message.type === 'INSERT_COMPETITOR_REF') {
+        const editor = findDescriptionEditorForPlatform('leboncoin', document);
+        if (!editor) {
+          sendResponse({
+            success: false,
+            message:
+              "Ouvrez la page d'édition (/annonce/.../editer) pour insérer la référence dans la description.",
+          });
+          return true;
+        }
+        insertCompetitorRefIntoEditor(editor, message.competitorPlatform, message.competitorId);
+        const tag = formatCompetitorRefTag(message.competitorPlatform, message.competitorId);
+        sendResponse({
+          success: true,
+          message: `Référence ${tag} ajoutée dans la description !`,
+        });
+        return true;
+      }
     });
 
     if (window.location.pathname.includes('/deposer-une-annonce')) {
-      initLeboncoinWizardAssistant();
+      void initLeboncoinWizardAssistant();
     }
+
+    initLeboncoinAutoCache();
+    mountLeboncoinSyncOverlay(document);
   },
 });
+
+function initLeboncoinAutoCache(): void {
+  let cacheTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastUrl = window.location.href;
+
+  const scheduleCache = (delayMs = 500) => {
+    if (!isLeboncoinCacheablePath(window.location.pathname)) return;
+    if (cacheTimer) clearTimeout(cacheTimer);
+    cacheTimer = setTimeout(() => {
+      if (isRateLimitedOrBlockedDocument(document)) return;
+      if (
+        /\/annonce\/\d+\/editer/.test(window.location.pathname) &&
+        !(
+          document.querySelector<HTMLInputElement>('input[name="subject"]')?.value?.trim() ||
+          document.querySelector<HTMLInputElement>('input[name="title"]')?.value?.trim() ||
+          document.querySelector<HTMLInputElement>('#subject')?.value?.trim() ||
+          document.querySelector<HTMLInputElement>('[data-qa-id="subject"]')?.value?.trim()
+        )
+      ) {
+        return;
+      }
+      const listing = extractLeboncoinListing(document);
+      const entry = listing ? catalogEntryFromListing(listing) : null;
+      if (
+        entry &&
+        entry.title !== 'Annonce LeBonCoin' &&
+        !entry.title.toLowerCase().startsWith('leboncoin')
+      ) {
+        void upsertCatalogEntry(entry);
+      }
+    }, delayMs);
+  };
+
+  scheduleCache(500);
+
+  document.addEventListener(
+    'input',
+    () => {
+      if (/\/annonce\/\d+\/editer/.test(window.location.pathname)) {
+        scheduleCache(800);
+      }
+    },
+    { passive: true },
+  );
+
+  window.addEventListener('popstate', () => scheduleCache(500), { passive: true });
+
+  const isSaleatorMutationNode = (node: Node | null): boolean =>
+    node instanceof Element &&
+    (node.id.startsWith('saleator-') || node.hasAttribute('data-saleator-list-badge'));
+
+  const navObserver = new MutationObserver((mutations) => {
+    const isSelf = mutations.every((m) => {
+      if (isSaleatorMutationNode(m.target)) return true;
+      const added = Array.from(m.addedNodes);
+      const removed = Array.from(m.removedNodes);
+      if (added.length === 0 && removed.length === 0) return false;
+      return added.every(isSaleatorMutationNode) && removed.every(isSaleatorMutationNode);
+    });
+    if (isSelf) return;
+
+    if (window.location.href !== lastUrl) {
+      lastUrl = window.location.href;
+      scheduleCache(600);
+      return;
+    }
+
+    if (isLeboncoinCacheablePath(window.location.pathname)) {
+      scheduleCache(700);
+    }
+  });
+  navObserver.observe(document.documentElement, { childList: true, subtree: true });
+}
 
 async function initLeboncoinWizardAssistant() {
   const listing = await getStoredListing();
@@ -58,7 +205,7 @@ async function initLeboncoinWizardAssistant() {
     banner.style.cssText = `
       position: fixed;
       bottom: 24px;
-      right: 24px;
+      left: 24px;
       z-index: 999999;
       background: #f97316;
       color: white;

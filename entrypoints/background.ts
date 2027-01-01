@@ -1,6 +1,25 @@
 import { defineBackground } from 'wxt/utils/define-background';
-import { setStoredListing, setTargetPlatform } from '../src/services/storage';
+import {
+  addToHistory,
+  setSourcePlatform,
+  setStoredListing,
+  setTargetPlatform,
+} from '../src/services/storage';
 import { downloadImageAsBlob } from '../src/services/image-downloader';
+
+function getVintedNewItemUrl(originalUrl?: string): string {
+  if (originalUrl) {
+    try {
+      const parsed = new URL(originalUrl);
+      if (parsed.hostname.includes('vinted.')) {
+        return `${parsed.origin}/items/new`;
+      }
+    } catch {
+      // Invalid URL, fall back to vinted.fr
+    }
+  }
+  return 'https://www.vinted.fr/items/new';
+}
 
 export default defineBackground(() => {
   // Enable opening side panel when clicking the extension action icon
@@ -15,30 +34,67 @@ export default defineBackground(() => {
     if (message.type === 'OPEN_TARGET_PLATFORM') {
       const { target, listing } = message;
       (async () => {
-        await setStoredListing(listing);
-        await setTargetPlatform(target);
+        try {
+          await setStoredListing(listing);
+          await setTargetPlatform(target);
 
-        const targetUrl =
-          target === 'vinted'
-            ? 'https://www.vinted.fr/items/new'
-            : 'https://www.leboncoin.fr/deposer-une-annonce';
+          const targetUrl =
+            target === 'vinted'
+              ? getVintedNewItemUrl(listing?.originalUrl)
+              : 'https://www.leboncoin.fr/deposer-une-annonce';
 
-        const tab = await chrome.tabs.create({ url: targetUrl });
-        sendResponse({ success: true, tabId: tab.id });
+          const tab = await chrome.tabs.create({ url: targetUrl });
+          sendResponse({ success: true, tabId: tab.id });
+        } catch (cause) {
+          sendResponse({
+            success: false,
+            error:
+              cause instanceof Error ? cause.message : 'Impossible d’ouvrir la plateforme cible.',
+          });
+        }
       })();
-      return true; // Keep channel open for async response
+      return true;
+    }
+
+    if (message.type === 'DUPLICATE_VINTED_LISTING') {
+      const { listing } = message;
+      (async () => {
+        try {
+          await setStoredListing(listing);
+          await addToHistory(listing);
+          await setSourcePlatform('vinted');
+          await setTargetPlatform('vinted');
+
+          const tab = await chrome.tabs.create({
+            url: getVintedNewItemUrl(listing?.originalUrl),
+          });
+          sendResponse({ success: true, tabId: tab.id });
+        } catch (cause) {
+          sendResponse({
+            success: false,
+            error: cause instanceof Error ? cause.message : 'Impossible de dupliquer l’annonce.',
+          });
+        }
+      })();
+      return true;
     }
 
     if (message.type === 'DOWNLOAD_IMAGES') {
-      const { urls } = message;
+      const urls = Array.isArray(message.urls) ? (message.urls as string[]) : [];
       (async () => {
-        const images: { name: string; dataUrl: string }[] = [];
-        for (const [idx, url] of (urls as string[]).entries()) {
-          try {
+        const settled = await Promise.allSettled(
+          urls.map(async (url, idx) => {
             const downloaded = await downloadImageAsBlob(url, `saleator-${idx}.jpg`);
-            images.push({ name: downloaded.name, dataUrl: downloaded.dataUrl });
-          } catch (e) {
-            console.warn('Saleator background: failed to download image', url, e);
+            return { name: downloaded.name, dataUrl: downloaded.dataUrl };
+          }),
+        );
+
+        const images: { name: string; dataUrl: string }[] = [];
+        for (const [idx, result] of settled.entries()) {
+          if (result.status === 'fulfilled') {
+            images.push(result.value);
+          } else {
+            console.warn('Saleator background: failed to download image', urls[idx], result.reason);
           }
         }
         sendResponse({ success: true, images });
