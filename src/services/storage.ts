@@ -1,4 +1,9 @@
-import type { NormalizedListing, Platform } from '../types/listing';
+import {
+  NormalizedListingSchema,
+  PlatformSchema,
+  type NormalizedListing,
+  type Platform,
+} from '../types/listing';
 
 export interface StorageData {
   currentListing?: NormalizedListing | null;
@@ -10,6 +15,7 @@ export interface StorageData {
 const STORAGE_KEYS = {
   CURRENT_LISTING: 'saleator_current_listing',
   HISTORY: 'saleator_history',
+  SOURCE_PLATFORM: 'saleator_source_platform',
   TARGET_PLATFORM: 'saleator_target_platform',
   DARK_MODE: 'saleator_dark_mode',
 };
@@ -17,7 +23,8 @@ const STORAGE_KEYS = {
 export async function getStoredListing(): Promise<NormalizedListing | null> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return null;
   const result = await chrome.storage.local.get(STORAGE_KEYS.CURRENT_LISTING);
-  return (result[STORAGE_KEYS.CURRENT_LISTING] as NormalizedListing) || null;
+  const parsed = NormalizedListingSchema.safeParse(result[STORAGE_KEYS.CURRENT_LISTING]);
+  return parsed.success ? parsed.data : null;
 }
 
 export async function setStoredListing(listing: NormalizedListing | null): Promise<void> {
@@ -28,7 +35,12 @@ export async function setStoredListing(listing: NormalizedListing | null): Promi
 export async function getStoredHistory(): Promise<NormalizedListing[]> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return [];
   const result = await chrome.storage.local.get(STORAGE_KEYS.HISTORY);
-  return (result[STORAGE_KEYS.HISTORY] as NormalizedListing[]) || [];
+  const rawHistory: unknown = result[STORAGE_KEYS.HISTORY];
+  if (!Array.isArray(rawHistory)) return [];
+  return rawHistory
+    .map((item: unknown) => NormalizedListingSchema.safeParse(item))
+    .filter((parsed): parsed is { success: true; data: NormalizedListing } => parsed.success)
+    .map((parsed) => parsed.data);
 }
 
 export async function addToHistory(listing: NormalizedListing): Promise<void> {
@@ -39,10 +51,36 @@ export async function addToHistory(listing: NormalizedListing): Promise<void> {
   await chrome.storage.local.set({ [STORAGE_KEYS.HISTORY]: updated });
 }
 
+export async function getSourcePlatform(): Promise<Platform> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return 'vinted';
+  const result = await chrome.storage.local.get([
+    STORAGE_KEYS.SOURCE_PLATFORM,
+    STORAGE_KEYS.TARGET_PLATFORM,
+    STORAGE_KEYS.CURRENT_LISTING,
+  ]);
+  const parsed = PlatformSchema.safeParse(result[STORAGE_KEYS.SOURCE_PLATFORM]);
+  if (parsed.success) return parsed.data;
+
+  const storedListing = NormalizedListingSchema.safeParse(result[STORAGE_KEYS.CURRENT_LISTING]);
+  if (storedListing.success) return storedListing.data.source;
+
+  const targetParsed = PlatformSchema.safeParse(result[STORAGE_KEYS.TARGET_PLATFORM]);
+  if (targetParsed.success) {
+    return targetParsed.data === 'vinted' ? 'leboncoin' : 'vinted';
+  }
+  return 'vinted';
+}
+
+export async function setSourcePlatform(platform: Platform): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  await chrome.storage.local.set({ [STORAGE_KEYS.SOURCE_PLATFORM]: platform });
+}
+
 export async function getTargetPlatform(): Promise<Platform> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return 'leboncoin';
   const result = await chrome.storage.local.get(STORAGE_KEYS.TARGET_PLATFORM);
-  return (result[STORAGE_KEYS.TARGET_PLATFORM] as Platform) || 'leboncoin';
+  const parsed = PlatformSchema.safeParse(result[STORAGE_KEYS.TARGET_PLATFORM]);
+  return parsed.success ? parsed.data : 'leboncoin';
 }
 
 export async function setTargetPlatform(platform: Platform): Promise<void> {

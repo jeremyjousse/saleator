@@ -6,7 +6,22 @@ export default defineConfig({
   manifest: {
     name: 'Saleator',
     description: 'Cross-post listings bi-directionally between Vinted and LeBonCoin',
-    permissions: ['sidePanel', 'storage', 'activeTab', 'tabs', 'scripting'],
+    icons: {
+      16: 'icon/16.png',
+      32: 'icon/32.png',
+      48: 'icon/48.png',
+      128: 'icon/128.png',
+    },
+    action: {
+      default_title: 'Saleator',
+      default_icon: {
+        16: 'icon/16.png',
+        32: 'icon/32.png',
+        48: 'icon/48.png',
+        128: 'icon/128.png',
+      },
+    },
+    permissions: ['sidePanel', 'storage', 'activeTab', 'tabs', 'scripting', 'clipboardWrite'],
     host_permissions: [
       '*://*.vinted.fr/*',
       '*://*.vinted.com/*',
@@ -16,6 +31,11 @@ export default defineConfig({
       '*://*.vinted.be/*',
       '*://*.vinted.nl/*',
       '*://*.vinted.pt/*',
+      '*://*.vinted.lt/*',
+      '*://*.vinted.pl/*',
+      '*://*.vinted.cz/*',
+      '*://*.vinted.se/*',
+      '*://*.vinted.fi/*',
       '*://*.vinted.net/*',
       '*://*.leboncoin.fr/*',
       '*://*.leboncoin.net/*',

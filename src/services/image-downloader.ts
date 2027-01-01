@@ -5,25 +5,74 @@ export interface DownloadedImage {
   mimeType: string;
 }
 
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_FETCH_TIMEOUT_MS = 15_000;
+
+const SUPPORTED_IMAGE_HOST_RE = /(?:^|\.)(?:vinted\.net|vinted\.fr|vinted\.com|leboncoin\.fr)$/i;
+
+export function isSupportedImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    return SUPPORTED_IMAGE_HOST_RE.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function blobToDataUrl(blob: Blob, mimeType: string): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
+}
+
 export async function downloadImageAsBlob(
   url: string,
   filename?: string,
 ): Promise<DownloadedImage> {
-  const response = await fetch(url);
+  if (!isSupportedImageUrl(url)) {
+    throw new Error(`Unsupported image host: ${url}`);
+  }
+
+  const response = await fetch(url, { signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`Failed to fetch image from ${url}: ${response.statusText}`);
   }
 
-  const blob = await response.blob();
-  const mimeType = blob.type || 'image/jpeg';
-  const name = filename || `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+  const headerContentType = response.headers
+    .get('content-type')
+    ?.split(';')[0]
+    ?.trim()
+    .toLowerCase();
+  if (headerContentType && !headerContentType.startsWith('image/')) {
+    throw new Error(`Unexpected content-type for image: ${headerContentType}`);
+  }
 
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(reader.result as string);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
+      throw new Error(`Image exceeds maximum allowed size (${MAX_IMAGE_BYTES} bytes)`);
+    }
+  }
+
+  const blob = await response.blob();
+  if (blob.size > MAX_IMAGE_BYTES) {
+    throw new Error(`Image exceeds maximum allowed size (${MAX_IMAGE_BYTES} bytes)`);
+  }
+
+  const mimeType = blob.type || headerContentType || 'image/jpeg';
+  if (!mimeType.startsWith('image/')) {
+    throw new Error(`Downloaded payload is not an image: ${mimeType}`);
+  }
+
+  const name = filename || `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+  const dataUrl = await blobToDataUrl(blob, mimeType);
 
   return { name, blob, dataUrl, mimeType };
 }

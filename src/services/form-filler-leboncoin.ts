@@ -1,5 +1,7 @@
 import type { NormalizedListing } from '../types/listing';
 import { injectFilesToDropzone, dataUrlToFile, downloadImageAsBlob } from './image-downloader';
+import { getRefTagEnabled } from './catalog-storage';
+import { extractPlatformItemId, upsertCompetitorRefInDescription } from './cross-ref';
 
 export type LeboncoinWizardStep = 'title' | 'photos' | 'details' | 'unknown';
 
@@ -161,7 +163,13 @@ export async function fillLeboncoinForm(
     // 3. Try filling Description & Price if inputs exist and step allows it
     const descInput = findDescriptionInput(doc);
     if (descInput && (!targetStep || targetStep === 'details')) {
-      setValue(descInput, listing.description);
+      let descriptionValue = listing.description;
+      const sourceId =
+        listing.platformItemId || extractPlatformItemId(listing.originalUrl, listing.source);
+      if (listing.source === 'vinted' && sourceId && (await getRefTagEnabled())) {
+        descriptionValue = upsertCompetitorRefInDescription(descriptionValue, 'vinted', sourceId);
+      }
+      setValue(descInput, descriptionValue);
       filledFields++;
       actionsDone.push('Description remplie');
     }

@@ -13,6 +13,15 @@ export type ListingCondition = z.infer<typeof ConditionSchema>;
 export const PlatformSchema = z.enum(['vinted', 'leboncoin']);
 export type Platform = z.infer<typeof PlatformSchema>;
 
+export const ListingStatusSchema = z.enum(['active', 'paused', 'sold', 'reserved', 'unknown']);
+export type ListingStatus = z.infer<typeof ListingStatusSchema>;
+
+export const CompetitorRefSchema = z.object({
+  platform: PlatformSchema,
+  id: z.string().min(1),
+});
+export type CompetitorRef = z.infer<typeof CompetitorRefSchema>;
+
 export const ListingPhotoSchema = z.object({
   url: z.string().url(),
   name: z.string().optional(),
@@ -33,6 +42,9 @@ export const NormalizedListingSchema = z.object({
   id: z.string(),
   source: PlatformSchema,
   originalUrl: z.string().url(),
+  platformItemId: z.string().optional(),
+  status: ListingStatusSchema.optional(),
+  competitorRef: CompetitorRefSchema.optional(),
   title: z.string().min(1),
   description: z.string().default(''),
   price: z.number().nonnegative(),

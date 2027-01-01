@@ -1,7 +1,25 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
-import { extractVintedListing } from '../src/services/extractor-vinted';
+import {
+  detectOwnVintedListCards,
+  extractVintedListing,
+  isOwnVintedListingPage,
+} from '../src/services/extractor-vinted';
 import { fillVintedForm } from '../src/services/form-filler-vinted';
-import { getStoredListing, getTargetPlatform } from '../src/services/storage';
+import {
+  catalogEntryFromListing,
+  upsertCatalogEntries,
+  upsertCatalogEntry,
+} from '../src/services/catalog-storage';
+import { mountVintedOverlays } from '../src/services/vinted-overlays';
+import {
+  findDescriptionEditorForPlatform,
+  insertCompetitorRefIntoEditor,
+} from '../src/services/sync-overlay';
+import { extractPlatformItemId, formatCompetitorRefTag } from '../src/services/cross-ref';
+
+function isVintedCacheablePath(pathname: string): boolean {
+  return /\/items\/\d+/.test(pathname);
+}
 
 export default defineContentScript({
   matches: [
@@ -13,10 +31,10 @@ export default defineContentScript({
     '*://*.vinted.be/*',
     '*://*.vinted.nl/*',
     '*://*.vinted.pt/*',
+    '*://*.vinted.lt/*',
   ],
   runAt: 'document_idle',
   main() {
-    // Listen for messages from side panel
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message.type === 'PING') {
         sendResponse({ success: true, platform: 'vinted' });
@@ -26,13 +44,53 @@ export default defineContentScript({
       if (message.type === 'EXTRACT_LISTING') {
         const listing = extractVintedListing(document);
         if (listing) {
-          sendResponse({ success: true, listing });
+          const isOwnListing = isOwnVintedListingPage(document);
+          if (isOwnListing) {
+            const entry = catalogEntryFromListing(listing);
+            if (entry) void upsertCatalogEntry(entry);
+          }
+          sendResponse({ success: true, listing, isOwnListing });
         } else {
           sendResponse({
             success: false,
             error: 'Impossible de détecter une annonce Vinted sur cette page.',
           });
         }
+        return true;
+      }
+
+      if (message.type === 'SCAN_CATALOG_LIST') {
+        (async () => {
+          try {
+            if (isVintedCacheablePath(window.location.pathname)) {
+              if (!isOwnVintedListingPage(document)) {
+                sendResponse({
+                  success: false,
+                  error:
+                    "Cette annonce Vinted n'est pas la vôtre (boutons « Modifier l'annonce » et « Supprimer » requis, sans bouton « Acheter »).",
+                });
+                return;
+              }
+              const listing = extractVintedListing(document);
+              const entry = listing ? catalogEntryFromListing(listing) : null;
+              if (entry) {
+                await upsertCatalogEntry(entry);
+                sendResponse({ success: true, count: 1, platform: 'vinted' });
+                return;
+              }
+            }
+            const entries = detectOwnVintedListCards(document).map(({ entry }) => entry);
+            if (entries.length > 0) {
+              await upsertCatalogEntries(entries);
+            }
+            sendResponse({ success: true, count: entries.length, platform: 'vinted' });
+          } catch (err) {
+            sendResponse({
+              success: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
         return true;
       }
 
@@ -43,57 +101,104 @@ export default defineContentScript({
         })();
         return true;
       }
+
+      if (message.type === 'INSERT_COMPETITOR_REF') {
+        const currentItemId = extractPlatformItemId(window.location.href, 'vinted');
+        if (
+          (message.expectedPlatform && message.expectedPlatform !== 'vinted') ||
+          (message.expectedItemId && message.expectedItemId !== currentItemId)
+        ) {
+          sendResponse({
+            success: false,
+            message:
+              "L'onglet actif ne correspond plus à l'annonce sélectionnée. Ouvrez son éditeur avant d'ajouter la référence.",
+          });
+          return true;
+        }
+        const editor = findDescriptionEditorForPlatform('vinted', document);
+        if (!editor) {
+          sendResponse({
+            success: false,
+            message:
+              "Ouvrez la page d'édition (/items/.../edit) pour insérer la référence dans la description.",
+          });
+          return true;
+        }
+        insertCompetitorRefIntoEditor(editor, message.competitorPlatform, message.competitorId);
+        const tag = formatCompetitorRefTag(message.competitorPlatform, message.competitorId);
+        sendResponse({
+          success: true,
+          message: `Référence ${tag} ajoutée dans la description !`,
+        });
+        return true;
+      }
     });
 
-    // Check if on upload form page and offer floating quick-paste button
-    if (window.location.pathname.includes('/items/new')) {
-      initVintedBanner();
-    }
+    mountVintedOverlays(document);
+    initVintedAutoCache();
   },
 });
 
-async function initVintedBanner() {
-  const listing = await getStoredListing();
-  const target = await getTargetPlatform();
+function initVintedAutoCache(): void {
+  let cacheTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastUrl = window.location.href;
 
-  if (!listing || target !== 'vinted') return;
+  const scheduleCache = (delayMs = 500) => {
+    if (!isVintedCacheablePath(window.location.pathname)) return;
+    if (cacheTimer) clearTimeout(cacheTimer);
+    cacheTimer = setTimeout(() => {
+      if (!isOwnVintedListingPage(document)) return;
+      if (
+        /\/items\/\d+\/edit/.test(window.location.pathname) &&
+        !document
+          .querySelector<HTMLInputElement>(
+            'input[name="title"], input[data-testid="item-title-input"], #title',
+          )
+          ?.value?.trim()
+      ) {
+        return;
+      }
+      const listing = extractVintedListing(document);
+      const entry = listing ? catalogEntryFromListing(listing) : null;
+      if (
+        entry &&
+        entry.title !== 'Annonce Vinted' &&
+        entry.title.toLocaleLowerCase() !== 'vinted'
+      ) {
+        void upsertCatalogEntry(entry);
+      }
+    }, delayMs);
+  };
 
-  const banner = document.createElement('div');
-  banner.id = 'saleator-vinted-assistant';
-  banner.style.cssText = `
-    position: fixed;
-    bottom: 24px;
-    right: 24px;
-    z-index: 999999;
-    background: #0ea5e9;
-    color: white;
-    padding: 12px 18px;
-    border-radius: 9999px;
-    font-family: system-ui, -apple-system, sans-serif;
-    font-size: 14px;
-    font-weight: 600;
-    box-shadow: 0 10px 25px -5px rgba(14, 165, 233, 0.5);
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    transition: transform 0.2s;
-  `;
-  banner.innerHTML = `<span>✨ Remplir avec Saleator (${escapeHtml(listing.title.slice(0, 20))}...)</span>`;
-  banner.addEventListener('mouseenter', () => (banner.style.transform = 'scale(1.04)'));
-  banner.addEventListener('mouseleave', () => (banner.style.transform = 'scale(1)'));
-  banner.addEventListener('click', async () => {
-    banner.innerText = '⏳ Remplissage en cours...';
-    const res = await fillVintedForm(listing, document);
-    banner.innerText = res.success ? '✅ Rempli avec succès !' : '⚠️ ' + res.message;
-    setTimeout(() => banner.remove(), 4000);
+  scheduleCache(400);
+
+  window.addEventListener('popstate', () => scheduleCache(500), { passive: true });
+
+  const isSaleatorMutationNode = (node: Node | null): boolean =>
+    node instanceof Element &&
+    (node.id.startsWith('saleator-') ||
+      node.hasAttribute('data-saleator-uncached-item') ||
+      node.hasAttribute('data-saleator-list-badge'));
+
+  const navObserver = new MutationObserver((mutations) => {
+    const allSelf = mutations.every((m) => {
+      if (isSaleatorMutationNode(m.target)) return true;
+      const added = Array.from(m.addedNodes);
+      const removed = Array.from(m.removedNodes);
+      if (added.length === 0 && removed.length === 0) return false;
+      return added.every(isSaleatorMutationNode) && removed.every(isSaleatorMutationNode);
+    });
+    if (allSelf) return;
+
+    if (window.location.href !== lastUrl) {
+      lastUrl = window.location.href;
+      scheduleCache(600);
+      return;
+    }
+
+    if (isVintedCacheablePath(window.location.pathname)) {
+      scheduleCache(700);
+    }
   });
-
-  document.body.appendChild(banner);
-}
-
-function escapeHtml(str: string): string {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  navObserver.observe(document.documentElement, { childList: true, subtree: true });
 }

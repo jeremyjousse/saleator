@@ -1,9 +1,28 @@
 import type { NormalizedListing, Platform } from '../types/listing';
+import type { CatalogEntry } from './cross-ref';
 
 export type ExtensionMessage =
   | { type: 'EXTRACT_LISTING' }
+  | { type: 'SCAN_CATALOG_LIST' }
+  | {
+      type: 'INSERT_COMPETITOR_REF';
+      competitorPlatform: Platform;
+      competitorId: string;
+      expectedPlatform?: Platform;
+      expectedItemId?: string;
+    }
   | { type: 'FILL_FORM'; listing: NormalizedListing; step?: 'title' | 'photos' | 'details' }
   | { type: 'OPEN_TARGET_PLATFORM'; target: Platform; listing: NormalizedListing }
+  | { type: 'DUPLICATE_VINTED_LISTING'; listing: NormalizedListing }
+  | { type: 'GET_PENDING_TAB_LISTING' }
+  | { type: 'DOWNLOAD_IMAGES'; urls: string[] }
+  | { type: 'CATALOG_UPSERT_ENTRIES'; entries: CatalogEntry[] }
+  | { type: 'CATALOG_REMOVE_ENTRIES'; keys: string[] }
+  | { type: 'CATALOG_CLEAR' }
+  | { type: 'CATALOG_SAVE_MANUAL_LINK'; vintedId: string; leboncoinId: string }
+  | { type: 'CATALOG_REMOVE_MANUAL_LINK'; vintedId: string; leboncoinId: string }
+  | { type: 'CATALOG_SET_REF_TAG'; enabled: boolean }
+  | { type: 'CATALOG_IMPORT_JSON'; rawJson: string }
   | { type: 'PING' };
 
 export type ExtensionResponse =

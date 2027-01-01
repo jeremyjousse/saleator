@@ -63,7 +63,7 @@ describe('Leboncoin Form Filler', () => {
 
     const result = await fillLeboncoinForm(dummyListing, doc);
     expect(result.success).toBe(true);
-    expect(desc.value).toBe('Très bon état avec couvre bec');
+    expect(desc.value).toBe('Très bon état avec couvre bec\n\n[REF:V123]');
     expect(price.value).toBe('30');
   });
 });
