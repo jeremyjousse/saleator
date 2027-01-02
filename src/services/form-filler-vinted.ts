@@ -1,8 +1,7 @@
 import type { NormalizedListing } from '../types/listing';
 import {
-  createFileFromBlob,
-  dataUrlToFile,
-  downloadImageAsBlob,
+  PLATFORM_MAX_PHOTOS,
+  downloadListingPhotosAsFiles,
   injectFilesToDropzone,
 } from './image-downloader';
 import { CATEGORY_DEFINITIONS, getConditionTargetLabel } from './mapping';
@@ -51,65 +50,6 @@ function findVintedFileInput(doc: Document): HTMLInputElement | null {
     }
   }
   return null;
-}
-
-async function fetchListingPhotos(listing: NormalizedListing): Promise<File[]> {
-  const targetPhotos = listing.photos.slice(0, 20);
-  if (targetPhotos.length === 0) return [];
-
-  // 1. Background service worker fetch (bypasses content-script CORS on *.vinted.net)
-  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-    try {
-      const urls = targetPhotos.map((p) => p.url);
-      const res: unknown = await chrome.runtime.sendMessage({
-        type: 'DOWNLOAD_IMAGES',
-        urls,
-      });
-      if (
-        res &&
-        typeof res === 'object' &&
-        'success' in res &&
-        res.success === true &&
-        'images' in res &&
-        Array.isArray(res.images)
-      ) {
-        const files: File[] = [];
-        for (const img of res.images) {
-          if (
-            img &&
-            typeof img === 'object' &&
-            'dataUrl' in img &&
-            'name' in img &&
-            typeof img.dataUrl === 'string' &&
-            typeof img.name === 'string'
-          ) {
-            files.push(dataUrlToFile(img.dataUrl, img.name));
-          }
-        }
-        if (files.length > 0) return files;
-      }
-    } catch (err) {
-      console.warn('Saleator: Background image download failed, trying direct fetch', err);
-    }
-  }
-
-  // 2. Direct fetch fallback (unit tests or environments without background worker)
-  const settled = await Promise.allSettled(
-    targetPhotos.map(async (photo, idx) => {
-      const downloaded = await downloadImageAsBlob(photo.url, `vinted-${idx}.jpg`);
-      return createFileFromBlob(downloaded.blob, downloaded.name);
-    }),
-  );
-
-  const files: File[] = [];
-  for (const result of settled) {
-    if (result.status === 'fulfilled') {
-      files.push(result.value);
-    } else {
-      console.warn('Saleator: Could not download image for Vinted file input', result.reason);
-    }
-  }
-  return files;
 }
 
 function selectNativeOption(selectEl: HTMLSelectElement, targetLabel: string): boolean {
@@ -221,7 +161,10 @@ export async function fillVintedForm(
       photoUploaderEl ?? fileInput?.closest<HTMLElement>('div, section, form') ?? null;
 
     if (uploaderContainer && listing.photos.length > 0) {
-      const files = await fetchListingPhotos(listing);
+      const files = await downloadListingPhotosAsFiles(listing.photos, {
+        maxPhotos: PLATFORM_MAX_PHOTOS.vinted,
+        filenamePrefix: 'vinted',
+      });
       if (files.length > 0) {
         const injected = injectFilesToDropzone(uploaderContainer, files);
         if (injected) {

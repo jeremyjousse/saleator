@@ -297,6 +297,9 @@ describe('Extractors', () => {
       expect(editListing?.title).toBe('Veste denim');
       expect(editListing?.price).toBe(45);
       expect(editListing?.competitorRef).toEqual({ platform: 'leboncoin', id: '3335528001' });
+      expect(editListing?.photos).toEqual([
+        { url: 'https://images1.vinted.net/t/01_abc/f800/veste.webp', isCover: true },
+      ]);
 
       const dressingDoc = document.implementation.createHTMLDocument('Vinted Dressing');
       Object.defineProperty(dressingDoc, 'location', {
@@ -441,6 +444,329 @@ describe('Extractors', () => {
       rateLimitedDoc.body.innerHTML = `<h1>You are rate limited</h1><p>Please retry later.</p>`;
       expect(isOwnVintedListingPage(rateLimitedDoc)).toBe(false);
       expect(extractVintedListing(rateLimitedDoc)).toBeNull();
+    });
+
+    it('extracts all 12 photos in order from split Next.js flight chunks beyond 5 visible DOM thumbnails', () => {
+      const doc = document.implementation.createHTMLDocument('Vinted 12 Photos');
+      Object.defineProperty(doc, 'location', {
+        value: {
+          href: 'https://www.vinted.fr/items/10590400585-veste-vintage',
+          pathname: '/items/10590400585-veste-vintage',
+          origin: 'https://www.vinted.fr',
+        },
+      });
+
+      const ldScript = doc.createElement('script');
+      ldScript.type = 'application/ld+json';
+      ldScript.textContent = JSON.stringify({
+        '@type': 'Product',
+        name: 'Veste vintage',
+        image: 'https://images1.vinted.net/t/01_p01/f800/p01.webp?s=ld',
+        offers: { price: '39.99', priceCurrency: 'EUR' },
+      });
+      doc.head.appendChild(ldScript);
+
+      const photoEntries = Array.from({ length: 12 }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        return {
+          id: `01_p${num}`,
+          is_main: idx === 0,
+          url: `https://images1.vinted.net/t/01_p${num}/f800/p${num}.webp?s=flight`,
+          thumbnails: [
+            {
+              type: 'thumb70x100',
+              url: `https://images1.vinted.net/t/01_p${num}/70x100/p${num}.webp?s=thumb`,
+            },
+            {
+              type: 'thumb310x430',
+              url: `https://images1.vinted.net/t/01_p${num}/310x430/p${num}.webp?s=mid`,
+            },
+          ],
+        };
+      });
+
+      const descriptionText = 'Description longue\navec saut de ligne';
+      const flightStream =
+        `2:T${Buffer.byteLength(descriptionText, 'utf8').toString(16)},${descriptionText}` +
+        `1c:${JSON.stringify(photoEntries)}\n` +
+        `1a:${JSON.stringify([
+          '$',
+          '$L1b',
+          null,
+          {
+            plugins: [
+              {
+                name: 'gallery',
+                data: {
+                  data: {
+                    item_id: '10590400585',
+                    photos: '$1c',
+                  },
+                },
+              },
+            ],
+            user: {
+              id: 777,
+              photo: { url: 'https://images1.vinted.net/t/09_avatar/f800/avatar.webp' },
+            },
+            similar_items: [
+              {
+                id: 9999999,
+                photos: [{ url: 'https://images1.vinted.net/t/99_sim/f800/similar.webp' }],
+              },
+            ],
+          },
+        ])}\n`;
+
+      const splitPoint = Math.floor(flightStream.length / 2);
+      const scriptA = doc.createElement('script');
+      scriptA.textContent = `self.__next_f.push([1,${JSON.stringify(flightStream.slice(0, splitPoint))}])`;
+      const scriptB = doc.createElement('script');
+      scriptB.textContent = `(self.__next_f=self.__next_f||[]).push([1,${JSON.stringify(flightStream.slice(splitPoint))}])`;
+      doc.body.append(scriptA, scriptB);
+
+      // Visible DOM collage only shows the first 5 photos (+7 badge on 5th)
+      const gallery = doc.createElement('div');
+      gallery.setAttribute('data-testid', 'item-photos');
+      gallery.innerHTML = Array.from({ length: 5 }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        return `<div data-testid="item-photo-${idx + 1}"><img data-testid="item-photo-${idx + 1}--img" src="https://images1.vinted.net/t/01_p${num}/f800/p${num}.webp?s=dom" /></div>`;
+      }).join('');
+      doc.body.appendChild(gallery);
+
+      const listing = extractVintedListing(doc);
+      expect(listing).not.toBeNull();
+      expect(listing?.photos).toHaveLength(12);
+      expect(listing?.photos[0]).toEqual({
+        url: 'https://images1.vinted.net/t/01_p01/f800/p01.webp?s=ld',
+        isCover: true,
+      });
+      expect(listing?.photos.map((p) => p.url.split('?')[0])).toEqual(
+        Array.from({ length: 12 }, (_, idx) => {
+          const num = String(idx + 1).padStart(2, '0');
+          return `https://images1.vinted.net/t/01_p${num}/f800/p${num}.webp`;
+        }),
+      );
+      expect(listing?.photos.slice(1).every((p) => !p.isCover)).toBe(true);
+    });
+
+    it('enforces cover-first order and Vinted 20-photo limit when payload has more than 20 photos', () => {
+      const doc = document.implementation.createHTMLDocument('Vinted 24 Photos');
+      Object.defineProperty(doc, 'location', {
+        value: {
+          href: 'https://www.vinted.fr/items/555666777-lot',
+          pathname: '/items/555666777-lot',
+          origin: 'https://www.vinted.fr',
+        },
+      });
+
+      const photos = Array.from({ length: 24 }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        return {
+          url: `https://images1.vinted.net/t/02_p${num}/f800/img${num}.webp`,
+          is_main: idx === 2,
+        };
+      });
+
+      const flightChunk = `0:${JSON.stringify({
+        value: { id: 555666777, title: 'Lot 24 photos', photos },
+      })}\n`;
+      const script = doc.createElement('script');
+      script.textContent = `self.__next_f.push([1,${JSON.stringify(flightChunk)}])`;
+      doc.body.appendChild(script);
+
+      const listing = extractVintedListing(doc);
+      expect(listing?.photos).toHaveLength(20);
+      expect(listing?.photos[0]).toEqual({
+        url: 'https://images1.vinted.net/t/02_p03/f800/img03.webp',
+        isCover: true,
+      });
+      expect(listing?.photos[1]?.url).toBe('https://images1.vinted.net/t/02_p01/f800/img01.webp');
+      expect(listing?.photos[2]?.url).toBe('https://images1.vinted.net/t/02_p02/f800/img02.webp');
+      expect(listing?.photos[3]?.url).toBe('https://images1.vinted.net/t/02_p04/f800/img04.webp');
+      expect(listing?.photos[19]?.url).toBe('https://images1.vinted.net/t/02_p20/f800/img20.webp');
+    });
+
+    it('ignores stale Next.js flight payload for another item ID and reads open modal DOM gallery', () => {
+      const doc = document.implementation.createHTMLDocument('Vinted SPA Navigation');
+      Object.defineProperty(doc, 'location', {
+        value: {
+          href: 'https://www.vinted.fr/items/222222-nouveau',
+          pathname: '/items/222222-nouveau',
+          origin: 'https://www.vinted.fr',
+        },
+      });
+
+      const staleChunk = `0:${JSON.stringify({
+        plugins: [
+          {
+            data: {
+              data: {
+                item_id: '111111',
+                photos: [
+                  { url: 'https://images1.vinted.net/t/99_stale/f800/stale1.webp', is_main: true },
+                ],
+              },
+            },
+          },
+        ],
+      })}\n`;
+      const script = doc.createElement('script');
+      script.textContent = `self.__next_f.push([1,${JSON.stringify(staleChunk)}])`;
+      doc.body.appendChild(script);
+
+      doc.body.innerHTML += `
+        <h1 data-testid="item-title">Nouveau sac</h1>
+        <div data-testid="item-photos">
+          ${Array.from(
+            { length: 5 },
+            (_, idx) =>
+              `<div data-testid="item-photo-${idx + 1}"><img src="https://images1.vinted.net/t/03_p0${idx + 1}/f800/p0${idx + 1}.webp" /></div>`,
+          ).join('')}
+        </div>
+        <div role="dialog">
+          <div data-testid="gallery-carousel">
+            ${Array.from(
+              { length: 8 },
+              (_, idx) =>
+                `<img src="https://images1.vinted.net/t/03_p0${idx + 1}/f800/p0${idx + 1}.webp" />`,
+            ).join('')}
+          </div>
+        </div>
+      `;
+
+      const listing = extractVintedListing(doc);
+      expect(listing?.photos).toHaveLength(8);
+      expect(listing?.photos.map((p) => p.url)).toEqual(
+        Array.from(
+          { length: 8 },
+          (_, idx) => `https://images1.vinted.net/t/03_p0${idx + 1}/f800/p0${idx + 1}.webp`,
+        ),
+      );
+    });
+
+    it('extracts >5 photos in order on /items/<id>/edit from both dropzone DOM and initialItemUploadData', () => {
+      // Case 1: 10 photos in edit dropzone DOM (mix of img, 310x430 upgrade, background-image)
+      const editDomDoc = document.implementation.createHTMLDocument('Vinted Edit 10 Photos');
+      Object.defineProperty(editDomDoc, 'location', {
+        value: {
+          href: 'https://www.vinted.fr/items/444555/edit',
+          pathname: '/items/444555/edit',
+          origin: 'https://www.vinted.fr',
+        },
+      });
+
+      const dropzoneItems = Array.from({ length: 10 }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        if (idx === 9) {
+          return `<div style="background-image: url('https://images1.vinted.net/t/04_e${num}/f800/e${num}.webp')"></div>`;
+        }
+        const size = idx % 2 === 0 ? 'f800' : '310x430';
+        return `<img src="https://images1.vinted.net/t/04_e${num}/${size}/e${num}.webp" />`;
+      }).join('');
+
+      editDomDoc.body.innerHTML = `
+        <input name="title" value="Manteau laine" />
+        <textarea name="description">Très chaud</textarea>
+        <input name="price" value="60" />
+        <div data-testid="photo-uploader">${dropzoneItems}</div>
+      `;
+
+      const editDomListing = extractVintedListing(editDomDoc);
+      expect(editDomListing?.photos).toHaveLength(10);
+      expect(editDomListing?.photos.map((p) => p.url)).toEqual(
+        Array.from({ length: 10 }, (_, idx) => {
+          const num = String(idx + 1).padStart(2, '0');
+          return `https://images1.vinted.net/t/04_e${num}/f800/e${num}.webp`;
+        }),
+      );
+
+      // Case 2: edit page where DOM shows 5 thumbs and initialItemUploadData holds all 12
+      const editScriptDoc = document.implementation.createHTMLDocument('Vinted Edit Flight');
+      Object.defineProperty(editScriptDoc, 'location', {
+        value: {
+          href: 'https://www.vinted.fr/items/444556/edit',
+          pathname: '/items/444556/edit',
+          origin: 'https://www.vinted.fr',
+        },
+      });
+      const uploadPhotos = Array.from({ length: 12 }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        return {
+          id: 900 + idx,
+          url: `https://images1.vinted.net/t/05_u${num}/f800/u${num}.webp`,
+        };
+      });
+      const uploadChunk = `0:${JSON.stringify({
+        initialItemUploadData: {
+          itemEditModel: { id: 444556, isDraft: false },
+          photos: uploadPhotos,
+        },
+      })}\n`;
+      editScriptDoc.body.innerHTML = `
+        <input name="title" value="Chaussures cuir" />
+        <textarea name="description">Pointure 42</textarea>
+        <input name="price" value="55" />
+        <div data-testid="dropzone">
+          ${Array.from(
+            { length: 5 },
+            (_, idx) =>
+              `<img src="https://images1.vinted.net/t/05_u0${idx + 1}/f800/u0${idx + 1}.webp" />`,
+          ).join('')}
+        </div>
+      `;
+      const uploadScript = editScriptDoc.createElement('script');
+      uploadScript.textContent = `self.__next_f.push([1,${JSON.stringify(uploadChunk)}])`;
+      editScriptDoc.body.appendChild(uploadScript);
+
+      const editScriptListing = extractVintedListing(editScriptDoc);
+      expect(editScriptListing?.photos).toHaveLength(12);
+      expect(editScriptListing?.photos.map((p) => p.url)).toEqual(uploadPhotos.map((p) => p.url));
+    });
+
+    it('retains out-of-order $ref RSC object chunks and falls back to srcset when src is rejected', () => {
+      const doc = document.implementation.createHTMLDocument('Vinted Out-of-order $ref');
+      Object.defineProperty(doc, 'location', {
+        value: {
+          href: 'https://www.vinted.fr/items/888999-veste',
+          pathname: '/items/888999-veste',
+          origin: 'https://www.vinted.fr',
+        },
+      });
+
+      const galleryPhotos = Array.from({ length: 8 }, (_, idx) => ({
+        url: `https://images1.vinted.net/t/06_r0${idx + 1}/f800/r0${idx + 1}.webp`,
+        is_main: idx === 0,
+      }));
+      // Child object chunk "2" emitted BEFORE parent chunk "0" alongside a cover-only matched chunk "1"
+      const flightStream =
+        `2:${JSON.stringify({ photos: galleryPhotos })}\n` +
+        `1:${JSON.stringify({ id: 888999, title: 'Veste', photos: [galleryPhotos[0]] })}\n` +
+        `0:${JSON.stringify({ item_id: '888999', gallery: '$2' })}\n`;
+
+      const script = doc.createElement('script');
+      script.textContent = `self.__next_f.push([1,${JSON.stringify(flightStream)}])`;
+      doc.body.appendChild(script);
+
+      const listing = extractVintedListing(doc);
+      expect(listing?.photos).toHaveLength(8);
+      expect(listing?.photos.map((p) => p.url)).toEqual(galleryPhotos.map((p) => p.url));
+
+      // DOM srcset fallback when img[src] is a rejected 70x100 thumbnail
+      const srcsetDoc = document.implementation.createHTMLDocument('Vinted Srcset');
+      srcsetDoc.body.innerHTML = `
+        <h1 data-testid="item-title">Pull</h1>
+        <div data-testid="item-photos">
+          <img
+            src="https://images1.vinted.net/t/07_s01/70x100/s01.webp"
+            srcset="https://images1.vinted.net/t/07_s01/70x100/s01.webp 70w, https://images1.vinted.net/t/07_s01/f800/s01.webp 800w"
+          />
+        </div>
+      `;
+      const srcsetListing = extractVintedListing(srcsetDoc);
+      expect(srcsetListing?.photos).toEqual([
+        { url: 'https://images1.vinted.net/t/07_s01/f800/s01.webp', isCover: true },
+      ]);
     });
   });
 

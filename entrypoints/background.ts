@@ -21,7 +21,11 @@ import {
   upsertCatalogEntries,
 } from '../src/services/catalog-storage';
 import { extractPlatformItemId, getSafeVintedNewItemUrl } from '../src/services/cross-ref';
-import { downloadImageAsBlob, isSupportedImageUrl } from '../src/services/image-downloader';
+import {
+  PLATFORM_MAX_PHOTOS,
+  downloadImageAsBlob,
+  isSupportedImageUrl,
+} from '../src/services/image-downloader';
 import {
   NormalizedListingSchema,
   PlatformSchema,
@@ -29,7 +33,7 @@ import {
   type Platform,
 } from '../src/types/listing';
 
-const MAX_DOWNLOAD_BATCH = 20;
+const MAX_DOWNLOAD_BATCH = PLATFORM_MAX_PHOTOS.vinted;
 const DOWNLOAD_CONCURRENCY = 4;
 const PENDING_TAB_KEY_PREFIX = 'saleator_pending_tab_';
 const OpenRenewalMessageSchema = z

@@ -112,4 +112,30 @@ describe('Vinted Form Filler', () => {
       'Très peu portée, coupe droite.\n\n[REF:L2379755091]',
     );
   });
+
+  it('caps uploaded Vinted photos at 20 while preserving order', async () => {
+    const doc = document.implementation.createHTMLDocument('Vinted 24 Photos');
+    doc.body.innerHTML = `<div data-testid="dropzone"><input type="file" multiple /></div>`;
+
+    const photos = Array.from({ length: 24 }, (_, idx) => ({
+      url: `https://images1.vinted.net/t/01_${idx}/f800/${idx}.jpg`,
+      isCover: idx === 0,
+    }));
+    const dummyDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+    const sendMessage = vi.fn(async (msg: { type: string; urls: string[] }) => ({
+      success: true,
+      images: msg.urls.map((_, idx) => ({ name: `vinted-${idx}.jpg`, dataUrl: dummyDataUrl })),
+    }));
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+
+    const result = await fillVintedForm({ ...sampleListing, photos }, doc);
+
+    expect(result.success).toBe(true);
+    expect(sendMessage).toHaveBeenCalledWith({
+      type: 'DOWNLOAD_IMAGES',
+      urls: photos.slice(0, 20).map((p) => p.url),
+    });
+    expect(doc.querySelector<HTMLInputElement>('input[type="file"]')?.files?.length).toBe(20);
+    expect(result.filled).toContain('20 photos');
+  });
 });

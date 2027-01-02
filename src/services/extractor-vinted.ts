@@ -11,65 +11,52 @@ import {
   parseCompetitorRef,
   type CatalogEntry,
 } from './cross-ref';
-
-export function isVintedItemPhotoUrl(rawUrl: string): boolean {
-  if (!rawUrl || typeof rawUrl !== 'string') return false;
-  if (!rawUrl.includes('vinted.net')) return false;
-
-  // Discard avatars, user profile pictures, logos, icons, badges, UI assets, and small avatar dimensions (50x50, 100x100, f50)
-  if (
-    rawUrl.includes('/users/') ||
-    rawUrl.includes('/avatars/') ||
-    rawUrl.includes('/logos/') ||
-    rawUrl.includes('/badges/') ||
-    rawUrl.includes('/icons/') ||
-    rawUrl.includes('/assets/') ||
-    rawUrl.includes('/50x50/') ||
-    rawUrl.includes('/100x100/') ||
-    rawUrl.includes('/f50/') ||
-    rawUrl.includes('/f100/')
-  ) {
-    return false;
-  }
-
-  // Must contain /f800/ (or high-res /f1200/)
-  return rawUrl.includes('/f800/') || rawUrl.includes('/f1200/');
-}
+import { PLATFORM_MAX_PHOTOS } from './image-downloader';
 
 export function cleanAndFilterVintedPhotoUrl(rawUrl: string): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
-  if (!rawUrl.includes('vinted.net')) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !trimmed.includes('vinted.net')) return null;
 
   // Strict exclusions
   if (
-    rawUrl.includes('/users/') ||
-    rawUrl.includes('/avatars/') ||
-    rawUrl.includes('/logos/') ||
-    rawUrl.includes('/badges/') ||
-    rawUrl.includes('/icons/') ||
-    rawUrl.includes('/assets/') ||
-    rawUrl.includes('/50x50/') ||
-    rawUrl.includes('/100x100/') ||
-    rawUrl.includes('/f50/') ||
-    rawUrl.includes('/f100/')
+    trimmed.includes('/users/') ||
+    trimmed.includes('/avatars/') ||
+    trimmed.includes('/logos/') ||
+    trimmed.includes('/badges/') ||
+    trimmed.includes('/icons/') ||
+    trimmed.includes('/assets/') ||
+    trimmed.includes('/50x50/') ||
+    trimmed.includes('/100x100/') ||
+    trimmed.includes('/f50/') ||
+    trimmed.includes('/f100/')
   ) {
     return null;
   }
 
   // If already has /f800/ or /f1200/, it's a confirmed item photo
-  if (rawUrl.includes('/f800/') || rawUrl.includes('/f1200/')) {
-    return rawUrl;
+  if (trimmed.includes('/f800/') || trimmed.includes('/f1200/')) {
+    return trimmed;
   }
 
   // If it's an item photo path with /thumb/, /f300/, or a large WxH dimension (e.g. 310x430), upgrade it to /f800/
-  if (rawUrl.includes('/t/')) {
-    const upgraded = rawUrl.replace(/\/(thumb|f\d{3,4}|(?:[2-9]\d{2}|\d{4})x\d{3,4})\//, '/f800/');
+  if (trimmed.includes('/t/')) {
+    const upgraded = trimmed.replace(/\/(thumb|f\d{3,4}|(?:[2-9]\d{2}|\d{4})x\d{3,4})\//, '/f800/');
     if (upgraded.includes('/f800/')) {
       return upgraded;
     }
   }
 
   return null;
+}
+
+function getVintedPhotoDedupeKey(cleanUrl: string): string {
+  const baseUrl = cleanUrl.split('?')[0] ?? cleanUrl;
+  const tokenMatch = baseUrl.match(/\/t\/([^/]+)\/[^/]+\/([^/]+)$/);
+  if (tokenMatch?.[1] && tokenMatch[2]) {
+    return `t/${tokenMatch[1]}/${tokenMatch[2]}`;
+  }
+  return baseUrl;
 }
 
 const IGNORED_OWNERSHIP_ANCESTORS =
@@ -172,52 +159,502 @@ function isInsideIgnoredSection(el: Element): boolean {
   );
 }
 
-function extractPhotosFromScripts(doc: Document): string[] {
-  const urls: string[] = [];
-  const scriptElements = doc.querySelectorAll(
+const IGNORED_SCRIPT_KEY_SUBSTRINGS = [
+  'similar',
+  'closet',
+  'recommended',
+  'recommendation',
+  'user_items',
+  'useritems',
+  'related',
+  'other_items',
+  'otheritems',
+  'seller_items',
+  'selleritems',
+  'feed',
+  'catalog',
+];
+
+const EXACT_IGNORED_SCRIPT_KEYS = new Set(['user', 'seller', 'buyer', 'author', 'productitem']);
+
+function scanBalancedJsonEnd(source: string, startIndex: number): number {
+  const openChar = source[startIndex];
+  if (openChar !== '[' && openChar !== '{') return -1;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = startIndex; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '[' || ch === '{') {
+      depth++;
+    } else if (ch === ']' || ch === '}') {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+
+  return -1;
+}
+
+function advanceUtf8Bytes(text: string, start: number, byteLen: number): number {
+  let bytes = 0;
+  let i = start;
+  while (i < text.length && bytes < byteLen) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+      i += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+      i += 1;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 2;
+    } else {
+      bytes += 3;
+      i += 1;
+    }
+  }
+  return i;
+}
+
+const NEXT_FLIGHT_PUSH_RE = /__next_f(?:\s*=\s*[^;)]+)?\)?\s*\.push\s*\(/g;
+
+function extractNextFlightText(doc: Document): string {
+  const chunks: string[] = [];
+  const scripts = doc.querySelectorAll('script:not([src])');
+
+  for (const script of Array.from(scripts)) {
+    const typeAttr = script.getAttribute('type')?.toLowerCase();
+    if (typeAttr === 'application/ld+json' || typeAttr === 'application/json') {
+      continue;
+    }
+
+    const content = script.textContent;
+    if (!content || !content.includes('__next_f')) {
+      continue;
+    }
+
+    NEXT_FLIGHT_PUSH_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = NEXT_FLIGHT_PUSH_RE.exec(content)) !== null) {
+      let argStart = match.index + match[0].length;
+      while (argStart < content.length && /\s/.test(content[argStart] ?? '')) {
+        argStart++;
+      }
+
+      if (content[argStart] !== '[') {
+        continue;
+      }
+
+      const argEnd = scanBalancedJsonEnd(content, argStart);
+      if (argEnd === -1) break;
+
+      try {
+        const parsed: unknown = JSON.parse(content.slice(argStart, argEnd + 1));
+        if (Array.isArray(parsed) && parsed[0] === 1 && typeof parsed[1] === 'string') {
+          chunks.push(parsed[1]);
+        }
+      } catch {
+        // Ignore malformed flight push call
+      }
+
+      NEXT_FLIGHT_PUSH_RE.lastIndex = argEnd + 1;
+    }
+  }
+
+  return chunks.join('');
+}
+
+function parseNextFlightPayloads(flightText: string): {
+  recordsById: Map<string, unknown>;
+  payloads: unknown[];
+} {
+  const recordsById = new Map<string, unknown>();
+  const payloads: unknown[] = [];
+
+  let pos = 0;
+  while (pos < flightText.length) {
+    while (pos < flightText.length && (flightText[pos] === '\n' || flightText[pos] === '\r')) {
+      pos++;
+    }
+    if (pos >= flightText.length) break;
+
+    const remaining = flightText.slice(pos, pos + 24);
+    const idMatch = remaining.match(/^([0-9a-zA-Z]+):/);
+
+    let chunkId: string | null = null;
+    let bodyStart = pos;
+
+    if (idMatch?.[1]) {
+      chunkId = idMatch[1];
+      bodyStart = pos + idMatch[0].length;
+    }
+
+    const firstChar = flightText[bodyStart];
+    if (firstChar === '{' || firstChar === '[') {
+      const jsonEnd = scanBalancedJsonEnd(flightText, bodyStart);
+      if (jsonEnd !== -1) {
+        try {
+          const parsed: unknown = JSON.parse(flightText.slice(bodyStart, jsonEnd + 1));
+          if (chunkId) recordsById.set(chunkId, parsed);
+          payloads.push(parsed);
+        } catch {
+          // Ignore non-JSON chunk
+        }
+        pos = jsonEnd + 1;
+        continue;
+      }
+    }
+
+    if (chunkId && firstChar === 'T') {
+      const textHeader = flightText.slice(bodyStart, bodyStart + 24).match(/^T([0-9a-fA-F]+),/);
+      if (textHeader?.[1]) {
+        const byteLen = Number.parseInt(textHeader[1], 16);
+        const textStart = bodyStart + textHeader[0].length;
+        if (Number.isFinite(byteLen) && byteLen >= 0) {
+          pos = advanceUtf8Bytes(flightText, textStart, byteLen);
+          continue;
+        }
+      }
+    }
+
+    const nextNewline = flightText.indexOf('\n', bodyStart);
+    if (nextNewline === -1) break;
+    pos = nextNewline + 1;
+  }
+
+  return { recordsById, payloads };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function extractNumericId(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return String(value);
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    return value.trim();
+  }
+  return undefined;
+}
+
+function looksLikeItemRecord(record: Record<string, unknown>): boolean {
+  return (
+    'photos' in record ||
+    'can_buy' in record ||
+    'canBuy' in record ||
+    'seller_id' in record ||
+    'sellerId' in record ||
+    'isDraft' in record ||
+    'is_draft' in record ||
+    ('title' in record && 'price' in record)
+  );
+}
+
+function isIgnoredScriptKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return (
+    EXACT_IGNORED_SCRIPT_KEYS.has(lower) ||
+    IGNORED_SCRIPT_KEY_SUBSTRINGS.some((ignored) => lower.includes(ignored))
+  );
+}
+
+function extractPhotoEntry(
+  photo: unknown,
+  resolve: (value: unknown) => unknown,
+): { url: string; isMain: boolean } | null {
+  const resolved = resolve(photo);
+  if (typeof resolved === 'string') {
+    const clean = cleanAndFilterVintedPhotoUrl(resolved);
+    return clean ? { url: clean, isMain: false } : null;
+  }
+
+  if (!isPlainRecord(resolved)) return null;
+
+  const isMain = resolved.is_main === true || resolved.isMain === true;
+  const directCandidates = [
+    resolved.full_size_url,
+    resolved.fullSizeUrl,
+    resolved.url,
+    resolved.image_url,
+    resolved.imageUrl,
+  ];
+
+  for (const candidate of directCandidates) {
+    const resolvedCandidate = resolve(candidate);
+    if (typeof resolvedCandidate === 'string') {
+      const clean = cleanAndFilterVintedPhotoUrl(resolvedCandidate);
+      if (clean) return { url: clean, isMain };
+    }
+  }
+
+  const thumbnails = resolve(resolved.thumbnails);
+  if (Array.isArray(thumbnails)) {
+    for (let i = thumbnails.length - 1; i >= 0; i--) {
+      const thumb = resolve(thumbnails[i]);
+      if (isPlainRecord(thumb)) {
+        const thumbUrl = resolve(thumb.url);
+        if (typeof thumbUrl === 'string') {
+          const clean = cleanAndFilterVintedPhotoUrl(thumbUrl);
+          if (clean) return { url: clean, isMain };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function collectPhotosFromPayload(
+  roots: unknown[],
+  targetItemId: string | undefined,
+  recordsById?: Map<string, unknown>,
+): { matched: string[]; untagged: string[] } {
+  const matched: string[] = [];
+  const untagged: string[] = [];
+  const visitedMatched = new WeakSet<object>();
+  const visitedUntagged = new WeakSet<object>();
+
+  const resolve = (value: unknown, seenRefs = new Set<string>()): unknown => {
+    if (!recordsById || typeof value !== 'string') return value;
+    const refMatch = value.match(/^\$([0-9a-zA-Z]+)$/);
+    if (!refMatch?.[1]) return value;
+    const refId = refMatch[1];
+    if (seenRefs.has(refId) || !recordsById.has(refId)) return value;
+    seenRefs.add(refId);
+    return resolve(recordsById.get(refId), seenRefs);
+  };
+
+  const visit = (node: unknown, matchedTarget: boolean): void => {
+    const resolved = resolve(node);
+    if (!resolved || typeof resolved !== 'object') return;
+
+    if (Array.isArray(resolved)) {
+      const visited = matchedTarget ? visitedMatched : visitedUntagged;
+      if (visited.has(resolved)) return;
+      visited.add(resolved);
+      for (const item of resolved) {
+        visit(item, matchedTarget);
+      }
+      return;
+    }
+
+    if (!isPlainRecord(resolved)) return;
+
+    const editModel = resolve(resolved.itemEditModel);
+    const editModelId = isPlainRecord(editModel) ? extractNumericId(editModel.id) : undefined;
+    const explicitItemId =
+      extractNumericId(resolve(resolved.item_id)) ??
+      extractNumericId(resolve(resolved.itemId)) ??
+      editModelId ??
+      (looksLikeItemRecord(resolved) ? extractNumericId(resolve(resolved.id)) : undefined);
+
+    if (targetItemId && explicitItemId && explicitItemId !== targetItemId) {
+      return;
+    }
+
+    const nextMatched = matchedTarget || Boolean(targetItemId && explicitItemId === targetItemId);
+    const visited = nextMatched ? visitedMatched : visitedUntagged;
+    if (visited.has(resolved)) return;
+    visited.add(resolved);
+
+    const resolvedPhotos = resolve(resolved.photos);
+    if (Array.isArray(resolvedPhotos)) {
+      const entries: { url: string; isMain: boolean }[] = [];
+      for (const p of resolvedPhotos) {
+        const entry = extractPhotoEntry(p, resolve);
+        if (entry) entries.push(entry);
+      }
+      if (entries.length > 0) {
+        const mainUrls = entries.filter((e) => e.isMain).map((e) => e.url);
+        const otherUrls = entries.filter((e) => !e.isMain).map((e) => e.url);
+        const targetBucket = nextMatched ? matched : untagged;
+        targetBucket.push(...mainUrls, ...otherUrls);
+      }
+    }
+
+    for (const [key, child] of Object.entries(resolved)) {
+      if (key === 'photos' || isIgnoredScriptKey(key)) {
+        continue;
+      }
+      visit(child, nextMatched);
+    }
+  };
+
+  for (const root of roots) {
+    visit(root, false);
+  }
+
+  return { matched, untagged };
+}
+
+function extractPhotosFromScripts(doc: Document, targetItemId?: string): string[] {
+  const matchedUrls: string[] = [];
+  const untaggedUrls: string[] = [];
+
+  // 1. Standard JSON script stores (React on Rails, __NEXT_DATA__, application/json)
+  const jsonScripts = doc.querySelectorAll(
     'script[data-js-react-on-rails-store], script.js-react-on-rails-component, script[type="application/json"]',
   );
 
-  for (const script of Array.from(scriptElements)) {
+  for (const script of Array.from(jsonScripts)) {
     const content = script.textContent;
     if (!content || (!content.includes('photos') && !content.includes('f800'))) continue;
 
     try {
-      const data = JSON.parse(content);
-      const findPhotos = (obj: unknown) => {
-        if (!obj || typeof obj !== 'object') return;
-        const record = obj as Record<string, unknown>;
-
-        if (Array.isArray(record.photos)) {
-          for (const p of record.photos) {
-            if (p && typeof p === 'object') {
-              const photoRecord = p as Record<string, unknown>;
-              const photoUrl =
-                photoRecord.full_size_url || photoRecord.url || photoRecord.image_url;
-              if (typeof photoUrl === 'string') {
-                const clean = cleanAndFilterVintedPhotoUrl(photoUrl);
-                if (clean) urls.push(clean);
-              }
-            }
-          }
-        }
-
-        for (const key of Object.keys(record)) {
-          if (
-            key.includes('similar') ||
-            key.includes('closet') ||
-            key.includes('recommended') ||
-            key.includes('user_items')
-          ) {
-            continue;
-          }
-          findPhotos(record[key]);
-        }
-      };
-
-      findPhotos(data);
+      const data: unknown = JSON.parse(content);
+      const { matched, untagged } = collectPhotosFromPayload([data], targetItemId);
+      matchedUrls.push(...matched);
+      untaggedUrls.push(...untagged);
     } catch {
       // not JSON or parse error, ignore
+    }
+  }
+
+  // 2. Next.js App Router RSC flight chunks (self.__next_f.push([1, "..."]))
+  const flightText = extractNextFlightText(doc);
+  if (flightText && (flightText.includes('photos') || flightText.includes('vinted.net'))) {
+    const { recordsById, payloads } = parseNextFlightPayloads(flightText);
+    const { matched, untagged } = collectPhotosFromPayload(payloads, targetItemId, recordsById);
+    matchedUrls.push(...matched);
+    untaggedUrls.push(...untagged);
+  }
+
+  if (targetItemId && matchedUrls.length > 0) {
+    return matchedUrls;
+  }
+  return untaggedUrls;
+}
+
+const SPECIFIC_GALLERY_SELECTORS = [
+  '[data-testid*="item-photos"]',
+  '[data-testid*="item-photo-carousel"]',
+  '[data-testid*="dropzone"]',
+  '[data-testid*="photo-uploader"]',
+  '[data-testid*="image-upload"]',
+  '.item-photos',
+  '.item-page__main-photos',
+  '.main-photo-carousel',
+  '[class*="dropzone"]',
+  '[class*="photo-upload"]',
+  '[role="dialog"] [data-testid*="gallery"]',
+  '[role="dialog"] [data-testid*="carousel"]',
+  '[role="dialog"] [data-testid*="photo"]',
+  '[data-testid*="lightbox"]',
+].join(', ');
+
+function extractUrlsFromDomElement(el: Element): string[] {
+  const urls: string[] = [];
+  const href = el.getAttribute('href');
+  const src =
+    el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('data-original');
+
+  if (href) {
+    const clean = cleanAndFilterVintedPhotoUrl(href);
+    if (clean) urls.push(clean);
+  }
+  let foundSrc = false;
+  if (src) {
+    const clean = cleanAndFilterVintedPhotoUrl(src);
+    if (clean) {
+      urls.push(clean);
+      foundSrc = true;
+    }
+  }
+  if (!foundSrc) {
+    const srcset = el.getAttribute('srcset');
+    if (srcset) {
+      const srcsetCandidates = srcset
+        .split(',')
+        .map((part) => part.trim().split(/\s+/)[0])
+        .filter((candidate): candidate is string => Boolean(candidate))
+        .toReversed();
+      for (const candidate of srcsetCandidates) {
+        const clean = cleanAndFilterVintedPhotoUrl(candidate);
+        if (clean) {
+          urls.push(clean);
+          break;
+        }
+      }
+    }
+  }
+
+  const styleAttr = el.getAttribute('style');
+  if (styleAttr && styleAttr.includes('background-image')) {
+    const bgMatch = styleAttr.match(/background-image\s*:\s*url\(\s*['"]?([^'")]+)['"]?\s*\)/i);
+    if (bgMatch?.[1]) {
+      const clean = cleanAndFilterVintedPhotoUrl(bgMatch[1]);
+      if (clean) urls.push(clean);
+    }
+  }
+
+  return urls;
+}
+
+function extractPhotosFromDom(doc: Document, isEditPage: boolean): string[] {
+  const urls: string[] = [];
+  const specificContainers = Array.from(doc.querySelectorAll(SPECIFIC_GALLERY_SELECTORS)).filter(
+    (container) => !isInsideIgnoredSection(container),
+  );
+
+  if (specificContainers.length > 0) {
+    for (const container of specificContainers) {
+      const isNestedContainer = specificContainers.some(
+        (other) => other !== container && other.contains(container),
+      );
+      if (isNestedContainer) continue;
+
+      const mediaElements = container.querySelectorAll('a[href], img, [style*="background-image"]');
+      for (const el of Array.from(mediaElements)) {
+        if (isInsideIgnoredSection(el)) continue;
+        urls.push(...extractUrlsFromDomElement(el));
+      }
+    }
+    return urls;
+  }
+
+  const fallbackScope =
+    doc.querySelector('[data-testid="item-view"]') || doc.querySelector('main') || doc.body;
+  if (!fallbackScope) return urls;
+
+  const photoElements = fallbackScope.querySelectorAll(
+    '[data-testid*="item-photo"] a, [data-testid*="item-photo"] img, [data-testid*="item-photo"], ' +
+      '[data-testid*="item-photos"] a, [data-testid*="item-photos"] img, ' +
+      '[data-testid*="photo"] img, ' +
+      'a.item-photo, img.item-photo, figure.item-photo img, ' +
+      '[data-testid*="carousel"] a, [data-testid*="carousel"] img, ' +
+      '[data-testid*="gallery"] a, [data-testid*="gallery"] img',
+  );
+
+  for (const el of Array.from(photoElements)) {
+    if (isInsideIgnoredSection(el)) continue;
+    urls.push(...extractUrlsFromDomElement(el));
+  }
+
+  if (isEditPage && urls.length === 0) {
+    for (const img of Array.from(fallbackScope.querySelectorAll('form img, img'))) {
+      if (isInsideIgnoredSection(img)) continue;
+      urls.push(...extractUrlsFromDomElement(img));
     }
   }
 
@@ -369,63 +806,27 @@ export function extractVintedListing(doc: Document = document): NormalizedListin
     // Extract Photos: gather candidate photos from all listing-specific sources
     const candidateUrls: string[] = [];
 
-    // Source A: JSON-LD images
-    if (jsonLdData?.image) {
-      const rawImages = Array.isArray(jsonLdData.image) ? jsonLdData.image : [jsonLdData.image];
-      for (const img of rawImages) {
-        if (typeof img === 'string') {
-          const clean = cleanAndFilterVintedPhotoUrl(img);
-          if (clean) candidateUrls.push(clean);
+    if (isEditPage) {
+      // On edit pages, prioritize live DOM dropzone/uploader state, then supplement from scripts
+      candidateUrls.push(...extractPhotosFromDom(doc, true));
+      candidateUrls.push(...extractPhotosFromScripts(doc, platformItemId));
+    } else {
+      // Source A: JSON-LD images
+      if (jsonLdData?.image) {
+        const rawImages = Array.isArray(jsonLdData.image) ? jsonLdData.image : [jsonLdData.image];
+        for (const img of rawImages) {
+          if (typeof img === 'string') {
+            const clean = cleanAndFilterVintedPhotoUrl(img);
+            if (clean) candidateUrls.push(clean);
+          }
         }
       }
-    }
 
-    // Source B: Embedded React on Rails / Redux stores
-    const scriptUrls = extractPhotosFromScripts(doc);
-    for (const sUrl of scriptUrls) {
-      candidateUrls.push(sUrl);
-    }
+      // Source B: Embedded Next.js flight / React-on-Rails / JSON scripts
+      candidateUrls.push(...extractPhotosFromScripts(doc, platformItemId));
 
-    // Source C: DOM Gallery extraction (always queried to capture all gallery items beyond cover image)
-    const galleryContainers = [
-      doc.querySelector('[data-testid*="item-photos"]'),
-      doc.querySelector('[data-testid*="item-photo-carousel"]'),
-      doc.querySelector('[data-testid*="dropzone"]'),
-      doc.querySelector('.item-photos'),
-      doc.querySelector('.item-page__main-photos'),
-      doc.querySelector('.main-photo-carousel'),
-      doc.querySelector('[data-testid="item-view"]'),
-    ];
-
-    const gallery = galleryContainers.find(Boolean);
-    const scope = gallery || doc.querySelector('main') || doc.body;
-
-    const photoElements = scope.querySelectorAll(
-      '[data-testid*="item-photo"] a, [data-testid*="item-photo"] img, [data-testid*="item-photo"], ' +
-        '[data-testid*="item-photos"] a, [data-testid*="item-photos"] img, ' +
-        '[data-testid*="photo"] img, ' +
-        'a.item-photo, img.item-photo, figure.item-photo img, ' +
-        '[data-testid*="carousel"] a, [data-testid*="carousel"] img, ' +
-        '[data-testid*="gallery"] a, [data-testid*="gallery"] img',
-    );
-
-    for (const el of Array.from(photoElements)) {
-      if (isInsideIgnoredSection(el)) {
-        continue;
-      }
-
-      const href = el.getAttribute('href');
-      const src =
-        el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('data-original');
-
-      if (href) {
-        const clean = cleanAndFilterVintedPhotoUrl(href);
-        if (clean) candidateUrls.push(clean);
-      }
-      if (src) {
-        const clean = cleanAndFilterVintedPhotoUrl(src);
-        if (clean) candidateUrls.push(clean);
-      }
+      // Source C: DOM Gallery & open modal extraction
+      candidateUrls.push(...extractPhotosFromDom(doc, false));
     }
 
     // Source D: Fallback to og:image if still empty
@@ -437,15 +838,18 @@ export function extractVintedListing(doc: Document = document): NormalizedListin
       }
     }
 
-    // Deduplicate photos while preserving order and stripping query cache busters for identity
+    // Deduplicate photos while preserving cover-first order and enforcing Vinted's 20-photo cap
     const photos: ListingPhoto[] = [];
-    const seenBaseUrls = new Set<string>();
+    const seenKeys = new Set<string>();
 
     for (const cleanUrl of candidateUrls) {
-      const baseKey = cleanUrl.split('?')[0] || cleanUrl;
-      if (!seenBaseUrls.has(baseKey)) {
-        seenBaseUrls.add(baseKey);
+      const dedupeKey = getVintedPhotoDedupeKey(cleanUrl);
+      if (!seenKeys.has(dedupeKey)) {
+        seenKeys.add(dedupeKey);
         photos.push({ url: cleanUrl, isCover: photos.length === 0 });
+        if (photos.length >= PLATFORM_MAX_PHOTOS.vinted) {
+          break;
+        }
       }
     }
 

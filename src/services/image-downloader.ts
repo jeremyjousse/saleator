@@ -1,9 +1,21 @@
+import type { ListingPhoto, Platform } from '../types/listing';
+
 export interface DownloadedImage {
   name: string;
   blob: Blob;
   dataUrl: string;
   mimeType: string;
 }
+
+export interface DownloadListingPhotoOptions {
+  maxPhotos: number;
+  filenamePrefix?: string;
+}
+
+export const PLATFORM_MAX_PHOTOS: Record<Platform, number> = {
+  vinted: 20,
+  leboncoin: 10,
+};
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_FETCH_TIMEOUT_MS = 15_000;
@@ -152,4 +164,67 @@ export function injectFilesToDropzone(container: HTMLElement | Document, files: 
   }
 
   return injected;
+}
+
+export async function downloadListingPhotosAsFiles(
+  photos: readonly Pick<ListingPhoto, 'url'>[],
+  options: DownloadListingPhotoOptions,
+): Promise<File[]> {
+  const maxPhotos = Math.max(0, options.maxPhotos);
+  const targetPhotos = photos.slice(0, maxPhotos);
+  if (targetPhotos.length === 0) return [];
+
+  // 1. Background service worker fetch (bypasses content-script CORS)
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      const res: unknown = await chrome.runtime.sendMessage({
+        type: 'DOWNLOAD_IMAGES',
+        urls: targetPhotos.map((p) => p.url),
+      });
+      if (
+        res &&
+        typeof res === 'object' &&
+        'success' in res &&
+        res.success === true &&
+        'images' in res &&
+        Array.isArray(res.images)
+      ) {
+        const files: File[] = [];
+        for (const img of res.images.slice(0, maxPhotos)) {
+          if (
+            img &&
+            typeof img === 'object' &&
+            'dataUrl' in img &&
+            'name' in img &&
+            typeof img.dataUrl === 'string' &&
+            typeof img.name === 'string'
+          ) {
+            files.push(dataUrlToFile(img.dataUrl, img.name));
+          }
+        }
+        if (files.length > 0) return files;
+      }
+    } catch (err) {
+      console.warn('Saleator: Background image download failed, trying direct fetch', err);
+    }
+  }
+
+  // 2. Direct fetch fallback (unit tests or environments without background worker)
+  const prefix = options.filenamePrefix ?? 'photo';
+  const settled = await Promise.allSettled(
+    targetPhotos.map(async (photo, idx) => {
+      const downloaded = await downloadImageAsBlob(photo.url, `${prefix}-${idx}.jpg`);
+      return createFileFromBlob(downloaded.blob, downloaded.name);
+    }),
+  );
+
+  const files: File[] = [];
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      files.push(result.value);
+    } else {
+      console.warn('Saleator: Could not download image', result.reason);
+    }
+  }
+  return files;
 }
