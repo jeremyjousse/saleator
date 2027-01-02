@@ -2,6 +2,7 @@ import {
   buildComparisonReport,
   extractPlatformItemId,
   formatCompetitorRefTag,
+  matchesListingItemId,
   parseCompetitorRef,
   upsertCompetitorRefInDescription,
   type CatalogEntry,
@@ -15,11 +16,14 @@ import {
   saveManualLink,
   upsertCatalogEntries,
 } from './catalog-storage';
-import { detectOwnLeboncoinListCards } from './extractor-leboncoin';
-import type { CompetitorRef, ListingStatus, Platform } from '../types/listing';
+import { detectOwnLeboncoinListCards, isLeboncoinListingDisabled } from './extractor-leboncoin';
+import type { CompetitorRef, ListingStatus, NormalizedListing, Platform } from '../types/listing';
+import { getStoredHistory, getStoredListing, STORAGE_KEYS } from './storage';
+import { renderMissingListingPopup } from './missing-listing-overlay';
 
 export const LBC_SYNC_HOST_ID = 'saleator-lbc-sync-status';
 export const LBC_LIST_CACHE_HOST_ID = 'saleator-lbc-list-cache-status';
+export const LBC_MISSING_HOST_ID = 'saleator-lbc-missing-listing';
 export const VINTED_SYNC_HOST_ID = 'saleator-vinted-sync-status';
 export const LIST_STATUS_BADGE_ATTR = 'data-saleator-list-badge';
 
@@ -1003,6 +1007,10 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
   let listDismissed = false;
   let isListCaching = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let missingHost: HTMLDivElement | null = null;
+  let missingItemId = '';
+  let history: NormalizedListing[] = [];
+  let currentListing: NormalizedListing | null = null;
 
   function renderListOverlay(): void {
     const ownCards = detectOwnLeboncoinListCards(doc);
@@ -1088,6 +1096,38 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
   function render(): void {
     const href = doc.location?.href ?? window.location.href;
     const itemId = extractPlatformItemId(href, 'leboncoin');
+    if (itemId && isLeboncoinListingDisabled(doc)) {
+      host?.remove();
+      host = null;
+      renderKey = '';
+      listHost?.remove();
+      listHost = null;
+      removeListCardBadges(doc);
+      const hasLocalItem =
+        entries.some(
+          (entry) => entry.platform === 'leboncoin' && entry.platformItemId === itemId,
+        ) ||
+        history.some((listing) => matchesListingItemId(listing, 'leboncoin', itemId)) ||
+        Boolean(currentListing && matchesListingItemId(currentListing, 'leboncoin', itemId));
+      if (!hasLocalItem) {
+        missingHost?.remove();
+        missingHost = null;
+        missingItemId = '';
+        return;
+      }
+      if (missingHost?.isConnected && missingItemId === itemId) return;
+      missingHost?.remove();
+      missingHost = doc.createElement('div');
+      missingHost.id = LBC_MISSING_HOST_ID;
+      const root = missingHost.attachShadow({ mode: 'open' });
+      doc.documentElement.append(missingHost);
+      missingItemId = itemId;
+      renderMissingListingPopup(root, { platform: 'leboncoin', itemId, onremoved: refresh });
+      return;
+    }
+    missingHost?.remove();
+    missingHost = null;
+    missingItemId = '';
     if (!itemId) {
       host?.remove();
       host = null;
@@ -1186,12 +1226,16 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
 
   async function refresh(): Promise<void> {
     try {
-      const [loadedEntries, loadedLinks] = await Promise.all([
+      const [loadedEntries, loadedLinks, loadedHistory, loadedListing] = await Promise.all([
         getCatalogEntries(),
         getManualLinks(),
+        getStoredHistory(),
+        getStoredListing(),
       ]);
       entries = loadedEntries;
       manualLinks = loadedLinks;
+      history = loadedHistory;
+      currentListing = loadedListing;
       render();
     } catch (err) {
       console.error('Saleator: Failed to refresh LeBonCoin sync overlay', err);
@@ -1210,7 +1254,12 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
     areaName: string,
   ): void => {
     if (areaName !== 'local') return;
-    if (CATALOG_ENTRIES_KEY in changes || MANUAL_LINKS_KEY in changes) {
+    if (
+      CATALOG_ENTRIES_KEY in changes ||
+      MANUAL_LINKS_KEY in changes ||
+      STORAGE_KEYS.HISTORY in changes ||
+      STORAGE_KEYS.CURRENT_LISTING in changes
+    ) {
       void refresh();
     }
   };
@@ -1218,7 +1267,9 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
   const isOwnOverlayNode = (node: Node | null): boolean =>
     node instanceof Element &&
     Boolean(
-      node.closest(`#${LBC_SYNC_HOST_ID}, #${LBC_LIST_CACHE_HOST_ID}, [${LIST_STATUS_BADGE_ATTR}]`),
+      node.closest(
+        `#${LBC_MISSING_HOST_ID}, #${LBC_SYNC_HOST_ID}, #${LBC_LIST_CACHE_HOST_ID}, [${LIST_STATUS_BADGE_ATTR}]`,
+      ),
     );
 
   let lastHref = doc.location?.href ?? window.location.href;
@@ -1235,13 +1286,14 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
     if (
       nextHref !== lastHref ||
       /\/annonce\/\d+\/editer/.test(nextHref) ||
-      nextHref.includes('/mes-annonces')
+      nextHref.includes('/mes-annonces') ||
+      Boolean(extractPlatformItemId(nextHref, 'leboncoin'))
     ) {
       lastHref = nextHref;
       scheduleRender();
     }
   });
-  observer.observe(doc.documentElement, { childList: true, subtree: true });
+  observer.observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
 
   const controller = new AbortController();
   doc.addEventListener('input', scheduleRender, { signal: controller.signal });
@@ -1256,6 +1308,7 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
   return {
     refresh,
     destroy: () => {
+      missingHost?.remove();
       observer.disconnect();
       controller.abort();
       if (debounceTimer) clearTimeout(debounceTimer);

@@ -1,4 +1,5 @@
 import { defineBackground } from 'wxt/utils/define-background';
+import { z } from 'zod';
 import {
   addToHistory,
   setSourcePlatform,
@@ -7,25 +8,43 @@ import {
 } from '../src/services/storage';
 import {
   clearCatalog,
+  clearPendingRenewal,
   importCatalogJson,
   markCatalogWriterContext,
   removeCatalogEntries,
+  removeMissingListing,
+  remapCatalogRenewal,
   removeManualLink,
   saveManualLink,
+  savePendingRenewal,
   setRefTagEnabled,
   upsertCatalogEntries,
 } from '../src/services/catalog-storage';
-import { getSafeVintedNewItemUrl } from '../src/services/cross-ref';
+import { extractPlatformItemId, getSafeVintedNewItemUrl } from '../src/services/cross-ref';
 import { downloadImageAsBlob, isSupportedImageUrl } from '../src/services/image-downloader';
-import type { NormalizedListing, Platform } from '../src/types/listing';
+import {
+  NormalizedListingSchema,
+  PlatformSchema,
+  type NormalizedListing,
+  type Platform,
+} from '../src/types/listing';
 
 const MAX_DOWNLOAD_BATCH = 20;
 const DOWNLOAD_CONCURRENCY = 4;
 const PENDING_TAB_KEY_PREFIX = 'saleator_pending_tab_';
+const OpenRenewalMessageSchema = z
+  .object({
+    target: PlatformSchema,
+    listing: NormalizedListingSchema.optional(),
+    oldItemId: z.string().regex(/^\d+$/).optional(),
+  })
+  .refine(({ target, listing }) => !listing || listing.source === target, {
+    message: 'La plateforme de l’annonce doit correspondre à celle du renouvellement.',
+  });
 
 interface PendingTabPayload {
   target: Platform;
-  listing: NormalizedListing;
+  listing?: NormalizedListing;
 }
 
 const memoryPendingTabs = new Map<number, PendingTabPayload>();
@@ -140,6 +159,43 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (message.type === 'OPEN_RENEWAL_PLATFORM') {
+      (async () => {
+        try {
+          const { target, listing, oldItemId } = OpenRenewalMessageSchema.parse(message);
+          await setStoredListing(listing ?? null);
+          await setTargetPlatform(target);
+          const resolvedOldItemId =
+            oldItemId ??
+            listing?.platformItemId ??
+            (listing ? extractPlatformItemId(listing.originalUrl, target) : null);
+          if (resolvedOldItemId) {
+            await savePendingRenewal(target, resolvedOldItemId);
+          }
+
+          const targetUrl =
+            target === 'vinted'
+              ? getSafeVintedNewItemUrl(listing?.originalUrl)
+              : 'https://www.leboncoin.fr/deposer-une-annonce';
+
+          const tab = await chrome.tabs.create({ url: targetUrl });
+          if (tab.id !== undefined && listing) {
+            await savePendingTabPayload(tab.id, { target, listing });
+          }
+          sendResponse({ success: true, tabId: tab.id });
+        } catch (cause) {
+          sendResponse({
+            success: false,
+            error:
+              cause instanceof Error
+                ? cause.message
+                : 'Impossible d’ouvrir le formulaire de renouvellement.',
+          });
+        }
+      })();
+      return true;
+    }
+
     if (message.type === 'DUPLICATE_VINTED_LISTING') {
       const { listing } = message;
       (async () => {
@@ -192,18 +248,25 @@ export default defineBackground(() => {
     }
 
     if (
+      message.type === 'CATALOG_REMOVE_MISSING_LISTING' ||
       message.type === 'CATALOG_UPSERT_ENTRIES' ||
       message.type === 'CATALOG_REMOVE_ENTRIES' ||
       message.type === 'CATALOG_CLEAR' ||
       message.type === 'CATALOG_SAVE_MANUAL_LINK' ||
       message.type === 'CATALOG_REMOVE_MANUAL_LINK' ||
       message.type === 'CATALOG_SET_REF_TAG' ||
-      message.type === 'CATALOG_IMPORT_JSON'
+      message.type === 'CATALOG_IMPORT_JSON' ||
+      message.type === 'CATALOG_REMAP_RENEWAL' ||
+      message.type === 'CATALOG_CLEAR_PENDING_RENEWAL'
     ) {
       (async () => {
         try {
           let data: unknown;
           switch (message.type) {
+            case 'CATALOG_REMOVE_MISSING_LISTING':
+              await removeMissingListing(message.platform, message.itemId);
+              data = true;
+              break;
             case 'CATALOG_UPSERT_ENTRIES':
               data = await upsertCatalogEntries(message.entries);
               break;
@@ -226,6 +289,17 @@ export default defineBackground(() => {
               break;
             case 'CATALOG_IMPORT_JSON':
               data = await importCatalogJson(String(message.rawJson));
+              break;
+            case 'CATALOG_REMAP_RENEWAL':
+              data = await remapCatalogRenewal(
+                message.oldEntry,
+                String(message.newUrl),
+                String(message.newPlatformItemId),
+              );
+              break;
+            case 'CATALOG_CLEAR_PENDING_RENEWAL':
+              await clearPendingRenewal();
+              data = undefined;
               break;
           }
           sendResponse({ success: true, data });

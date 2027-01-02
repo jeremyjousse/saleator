@@ -6,6 +6,8 @@ Saleator is a Chrome extension (Manifest V3) for bidirectional cross-posting bet
 
 - **Bidirectional Cross-Posting & Vinted Duplication**: Duplicate listings from Vinted to LeBonCoin, LeBonCoin to Vinted, or Vinted to Vinted.
 - **Vinted ⇄ LeBonCoin Stock Comparator**: Cache visited or edited listings (`/annonce/<id>/editer`, `/items/<id>/edit`), match pairs via `[REF:L...]` / `[REF:V...]` tags or manual links, and spot price gaps or sold conflicts.
+- **Listing Renewer**: Search cached listings by title or listing number and prepare one renewal at a time.
+- **Unavailable Listings**: Confirm local cleanup for missing Vinted or disabled LeBonCoin listings instead of synchronization.
 - **Vinted Go Safeguards**: Check Vinted listings for a required disclaimer phrase and detect Vinted Go deliveries in Vinted messages without sending messages or canceling orders automatically.
 - **Bento Dashboard Side Panel**: A modern, rounded side panel UI built with Svelte 5 and Tailwind CSS v4.
 - **Dark Mode Support**: Seamless toggle between light and dark themes.

@@ -3,6 +3,7 @@ import { CATALOG_ENTRIES_KEY, MANUAL_LINKS_KEY } from '../src/services/catalog-s
 import {
   LBC_LIST_CACHE_HOST_ID,
   LBC_SYNC_HOST_ID,
+  LBC_MISSING_HOST_ID,
   LIST_STATUS_BADGE_ATTR,
   VINTED_SYNC_HOST_ID,
   computeSyncDisplayForItem,
@@ -124,6 +125,43 @@ describe('Sync Overlay Status Display', () => {
       cleanup?.();
       cleanup = null;
       vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it('offers confirmed cleanup instead of synchronization on a disabled LeBonCoin listing', async () => {
+      history.replaceState(null, '', '/ad/autres/123');
+      const store: Record<string, unknown> = {
+        [CATALOG_ENTRIES_KEY]: { 'leboncoin:123': makeEntry('leboncoin', '123') },
+      };
+      const set = vi.fn(async (values: Record<string, unknown>) => {
+        Object.assign(store, values);
+      });
+      vi.stubGlobal('chrome', {
+        storage: {
+          local: {
+            get: vi.fn(async (key: string) => ({ [key]: store[key] })),
+            set,
+          },
+        },
+      });
+      document.body.innerHTML = '<h1>Cette annonce est désactivée</h1>';
+      const controller = mountLeboncoinSyncOverlay(document);
+      cleanup = controller.destroy;
+      await controller.refresh();
+      expect(document.getElementById(LBC_SYNC_HOST_ID)).toBeNull();
+      const button = document
+        .getElementById(LBC_MISSING_HOST_ID)
+        ?.shadowRoot?.querySelector('button');
+      expect(button).toBeTruthy();
+      vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+      button?.click();
+      expect(set).not.toHaveBeenCalled();
+      button?.click();
+      await vi.waitFor(() => expect(store[CATALOG_ENTRIES_KEY]).toEqual({}));
+      document.body.innerHTML = '<h1>Annonce disponible</h1>';
+      await controller.refresh();
+      expect(document.getElementById(LBC_MISSING_HOST_ID)).toBeNull();
+      expect(document.getElementById(LBC_SYNC_HOST_ID)).not.toBeNull();
     });
 
     it('detects missing [REF] on LeBonCoin /annonce/<id>/editer and inserts [REF:V...] into description on button click', async () => {

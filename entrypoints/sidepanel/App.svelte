@@ -12,6 +12,7 @@
     setTargetPlatform,
     getStoredDarkMode,
     setStoredDarkMode,
+    STORAGE_KEYS,
   } from '../../src/services/storage';
   import { sendMessageToActiveTab } from '../../src/services/messaging';
 
@@ -22,18 +23,22 @@
   import HistoryWidget from '../../src/components/HistoryWidget.svelte';
   import NoGoSettingsCard from '../../src/components/NoGoSettingsCard.svelte';
   import ComparisonPanel from '../../src/components/ComparisonPanel.svelte';
+  import RenewerPanel from '../../src/components/RenewerPanel.svelte';
   import {
     CATALOG_ENTRIES_KEY,
     MANUAL_LINKS_KEY,
     catalogEntryFromListing,
+    clearPendingRenewal,
     getCatalogEntries,
     getManualLinks,
     upsertCatalogEntry,
+    remapCatalogRenewal,
   } from '../../src/services/catalog-storage';
   import {
     buildComparisonReport,
     extractPlatformItemId,
     formatCompetitorRefTag,
+    matchesListingItemId,
     parseCompetitorRef,
     upsertCompetitorRefInDescription,
     type CatalogEntry,
@@ -55,10 +60,10 @@
   } from 'lucide-svelte';
 
   // Svelte 5 Runes State
-  let activeTab = $state<'transfer' | 'compare'>('transfer');
+  let activeTab = $state<'transfer' | 'compare' | 'renew'>('transfer');
   let conflictCount = $state(0);
-  let catalogEntries = $state<CatalogEntry[]>([]);
-  let manualLinks = $state<ManualLink[]>([]);
+  let catalogEntries = $state.raw<CatalogEntry[]>([]);
+  let manualLinks = $state.raw<ManualLink[]>([]);
   let currentListing = $state<NormalizedListing | null>(null);
   let sourcePlatform = $state<Platform>('vinted');
   let targetPlatform = $state<Platform>('leboncoin');
@@ -132,6 +137,21 @@
       changes: Record<string, chrome.storage.StorageChange>,
       areaName: string,
     ) => {
+      if (areaName === 'local' && STORAGE_KEYS.HISTORY in changes) {
+        void getStoredHistory()
+          .then((items) => (history = items))
+          .catch((error: unknown) => {
+            errorMessage = error instanceof Error ? error.message : 'Historique indisponible.';
+          });
+      }
+      if (areaName === 'local' && STORAGE_KEYS.CURRENT_LISTING in changes) {
+        void getStoredListing()
+          .then((listing) => (currentListing = listing))
+          .catch((error: unknown) => {
+            errorMessage =
+              error instanceof Error ? error.message : 'Annonce sélectionnée indisponible.';
+          });
+      }
       if (areaName === 'local' && (CATALOG_ENTRIES_KEY in changes || MANUAL_LINKS_KEY in changes)) {
         void refreshConflictCount();
       }
@@ -420,6 +440,66 @@
     await handleTransferToTarget();
   }
 
+  async function handlePrepareRenewal(entry: CatalogEntry) {
+    const plainEntry = $state.snapshot(entry);
+    currentListing = plainEntry.listing ?? null;
+    sourcePlatform = plainEntry.platform;
+    targetPlatform = plainEntry.platform;
+    await Promise.all([
+      setStoredListing(plainEntry.listing ?? null),
+      setSourcePlatform(plainEntry.platform),
+      setTargetPlatform(plainEntry.platform),
+    ]);
+
+    const response: unknown = await chrome.runtime.sendMessage({
+      type: 'OPEN_RENEWAL_PLATFORM',
+      target: plainEntry.platform,
+      listing: plainEntry.listing,
+      oldItemId: plainEntry.platformItemId,
+    });
+
+    if (
+      !response ||
+      typeof response !== 'object' ||
+      !('success' in response) ||
+      response.success !== true
+    ) {
+      const message =
+        response &&
+        typeof response === 'object' &&
+        'error' in response &&
+        typeof response.error === 'string'
+          ? response.error
+          : 'Impossible d’ouvrir le formulaire de renouvellement.';
+      throw new Error(message);
+    }
+
+    statusMessage =
+      plainEntry.platform === 'vinted'
+        ? 'Formulaire Vinted ouvert. Remplissez-le sans le valider.'
+        : 'Formulaire LeBonCoin ouvert. Remplissez-le sans le valider.';
+  }
+
+  async function handleCompleteRenewal(entry: CatalogEntry, newUrl: string, newId: string) {
+    const plainEntry = $state.snapshot(entry);
+    const remapped = await remapCatalogRenewal(plainEntry, newUrl, newId);
+    if (
+      currentListing &&
+      matchesListingItemId(currentListing, plainEntry.platform, plainEntry.platformItemId)
+    ) {
+      const renewedEntry = remapped.entries.find(
+        (item) => item.key === `${plainEntry.platform}:${newId}`,
+      );
+      currentListing = renewedEntry?.listing ?? null;
+    }
+    await refreshConflictCount();
+    statusMessage = 'Renouvellement finalisé. Références locales remappées.';
+  }
+
+  async function handleCancelRenewal() {
+    await clearPendingRenewal();
+  }
+
   async function handleResetAll() {
     currentListing = null;
     statusMessage = 'Réinitialisation effectuée.';
@@ -512,7 +592,7 @@
   <!-- Navigation Tabs -->
   <nav
     aria-label="Mode du panneau"
-    class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-gray-200/70 dark:bg-gray-800/90 border border-gray-200/60 dark:border-gray-700/60"
+    class="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-gray-200/70 dark:bg-gray-800/90 border border-gray-200/60 dark:border-gray-700/60"
   >
     <button
       type="button"
@@ -543,10 +623,29 @@
         </span>
       {/if}
     </button>
+    <button
+      type="button"
+      onclick={() => (activeTab = 'renew')}
+      aria-pressed={activeTab === 'renew'}
+      class="py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all {activeTab ===
+      'renew'
+        ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-xs'
+        : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}"
+    >
+      <RefreshCw class="size-3.5" />
+      Renouveler
+    </button>
   </nav>
 
   <!-- Bento Grid Section -->
-  {#if activeTab === 'compare'}
+  {#if activeTab === 'renew'}
+    <RenewerPanel
+      entries={catalogEntries}
+      onprepare={handlePrepareRenewal}
+      oncomplete={handleCompleteRenewal}
+      oncancel={handleCancelRenewal}
+    />
+  {:else if activeTab === 'compare'}
     <ComparisonPanel {currentListing} oncrosspost={handleCrossPostFromComparator} />
   {:else}
     <div class="grid grid-cols-1 gap-4">

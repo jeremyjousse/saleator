@@ -10,9 +10,22 @@ import {
   extractLeboncoinListing,
   extractLeboncoinListEntries,
   detectOwnLeboncoinListCards,
+  isLeboncoinListingDisabled,
 } from '../src/services/extractor-leboncoin';
 
 describe('Extractors', () => {
+  it('detects the disabled LeBonCoin heading without reading translation scripts', () => {
+    const doc = document.implementation.createHTMLDocument('LeBonCoin');
+    Object.defineProperty(doc, 'location', {
+      value: { href: 'https://www.leboncoin.fr/ad/autres/123' },
+    });
+    doc.body.innerHTML = '<h1>Cette annonce est désactivée</h1>';
+    expect(isLeboncoinListingDisabled(doc)).toBe(true);
+    expect(extractLeboncoinListing(doc)).toBeNull();
+    doc.body.innerHTML =
+      '<h1>Article actif</h1><script type="application/json">{"text":"Cette annonce est désactivée"}</script>';
+    expect(isLeboncoinListingDisabled(doc)).toBe(false);
+  });
   describe('cleanAndFilterVintedPhotoUrl', () => {
     it('keeps confirmed /f800/ item photo url', () => {
       const url =
@@ -63,6 +76,56 @@ describe('Extractors', () => {
   });
 
   describe('extractVintedListing', () => {
+    it('ignores status controls and sold recommendations on an active listing page', () => {
+      const doc = document.implementation.createHTMLDocument('Active Vinted Item');
+      Object.defineProperty(doc, 'location', {
+        value: {
+          href: 'https://www.vinted.fr/items/12345-book',
+          pathname: '/items/12345-book',
+          origin: 'https://www.vinted.fr',
+        },
+      });
+      doc.body.innerHTML = `
+        <h1 data-testid="item-title">Livre</h1>
+        <div data-testid="item-status">
+          <button>Masquer l'annonce</button>
+          <button>Marquer comme vendu</button>
+        </div>
+        <section data-testid="similar-items">
+          <span data-testid="item-status--sold">Vendu</span>
+          <span data-testid="item-sold-banner">Vendu</span>
+        </section>
+      `;
+
+      expect(extractVintedListing(doc)?.status).toBe('active');
+    });
+
+    it('ignores a sold banner in a recommended listing', () => {
+      const doc = document.implementation.createHTMLDocument('Active Vinted Item');
+      doc.body.innerHTML = `
+        <h1 data-testid="item-title">Livre</h1>
+        <div data-testid="product-item-id-98765">
+          <span data-testid="item-sold-banner">Vendu</span>
+        </div>
+      `;
+
+      expect(extractVintedListing(doc)?.status).toBe('active');
+    });
+
+    it.each([
+      ['Vendu', 'sold'],
+      ['Masqué', 'paused'],
+      ['Réservé', 'reserved'],
+    ])('still detects an actual listing status: %s', (text, status) => {
+      const doc = document.implementation.createHTMLDocument('Vinted Item');
+      doc.body.innerHTML = `
+        <h1 data-testid="item-title">Livre</h1>
+        <span data-testid="item-status-badge">${text}</span>
+      `;
+
+      expect(extractVintedListing(doc)?.status).toBe(status);
+    });
+
     it('extracts all 5 gallery photos when JSON-LD only contains 1 cover photo', () => {
       const doc = document.implementation.createHTMLDocument('Vinted Item Multi Photos');
 

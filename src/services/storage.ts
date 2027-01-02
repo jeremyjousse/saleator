@@ -12,7 +12,7 @@ export interface StorageData {
   darkMode?: boolean;
 }
 
-const STORAGE_KEYS = {
+export const STORAGE_KEYS = {
   CURRENT_LISTING: 'saleator_current_listing',
   HISTORY: 'saleator_history',
   SOURCE_PLATFORM: 'saleator_source_platform',
