@@ -1,5 +1,9 @@
 import type { NormalizedListing } from '../types/listing';
-import { injectFilesToDropzone, dataUrlToFile, downloadImageAsBlob } from './image-downloader';
+import {
+  PLATFORM_MAX_PHOTOS,
+  downloadListingPhotosAsFiles,
+  injectFilesToDropzone,
+} from './image-downloader';
 import { getRefTagEnabled } from './catalog-storage';
 import { extractPlatformItemId, upsertCompetitorRefInDescription } from './cross-ref';
 
@@ -119,37 +123,10 @@ export async function fillLeboncoinForm(
       );
 
     if (hasPhotoZone && (!targetStep || targetStep === 'photos') && listing.photos.length > 0) {
-      const files: File[] = [];
-
-      // A. Try downloading via background service worker (avoids content-script CORS)
-      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        try {
-          const urls = listing.photos.slice(0, 10).map((p) => p.url);
-          const res = await chrome.runtime.sendMessage({
-            type: 'DOWNLOAD_IMAGES',
-            urls,
-          });
-          if (res?.success && Array.isArray(res.images)) {
-            for (const img of res.images) {
-              files.push(dataUrlToFile(img.dataUrl, img.name));
-            }
-          }
-        } catch (e) {
-          console.warn('Saleator: Background download failed, trying fallback', e);
-        }
-      }
-
-      // B. Direct fetch fallback (for local tests or when background is unavailable)
-      if (files.length === 0) {
-        for (const [idx, photo] of listing.photos.slice(0, 10).entries()) {
-          try {
-            const downloaded = await downloadImageAsBlob(photo.url, `leboncoin-${idx}.jpg`);
-            files.push(dataUrlToFile(downloaded.dataUrl, downloaded.name));
-          } catch (e) {
-            console.warn('Saleator: Direct fetch fallback failed', photo.url, e);
-          }
-        }
-      }
+      const files = await downloadListingPhotosAsFiles(listing.photos, {
+        maxPhotos: PLATFORM_MAX_PHOTOS.leboncoin,
+        filenamePrefix: 'leboncoin',
+      });
 
       if (files.length > 0) {
         const injected = injectFilesToDropzone(doc, files);
