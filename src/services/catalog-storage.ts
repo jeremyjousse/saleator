@@ -356,6 +356,17 @@ export async function remapCatalogRenewal(
   newPlatformItemId: string,
 ): Promise<{ entries: CatalogEntry[]; manualLinks: ManualLink[] }> {
   CatalogEntrySchema.parse(oldEntry);
+  if (
+    oldEntry.key !== `${oldEntry.platform}:${oldEntry.platformItemId}` ||
+    extractPlatformItemId(oldEntry.url, oldEntry.platform) !== oldEntry.platformItemId ||
+    (oldEntry.listing &&
+      (oldEntry.listing.source !== oldEntry.platform ||
+        (oldEntry.listing.platformItemId ??
+          extractPlatformItemId(oldEntry.listing.originalUrl, oldEntry.platform)) !==
+          oldEntry.platformItemId))
+  ) {
+    throw new Error('Identité source de l’annonce incohérente.');
+  }
   z.string().regex(/^\d+$/).parse(newPlatformItemId);
   if (extractPlatformItemId(newUrl, oldEntry.platform) !== newPlatformItemId) {
     throw new Error('L’URL doit correspondre au numéro de la nouvelle annonce.');
@@ -434,12 +445,27 @@ export async function remapCatalogRenewal(
       const remappedMap: Record<string, CatalogEntry> = {};
       for (const entry of remapped.entries) remappedMap[entry.key] = entry;
 
+      const remapListingCompetitorRef = (listing: NormalizedListing): NormalizedListing =>
+        listing.competitorRef?.platform === sourceEntry.platform &&
+        listing.competitorRef.id === sourceEntry.platformItemId
+          ? {
+              ...listing,
+              competitorRef: { platform: sourceEntry.platform, id: newPlatformItemId },
+            }
+          : listing;
+
       const updatedHistory = history.flatMap((listing) => {
         if (!matchesListingItemId(listing, sourceEntry.platform, sourceEntry.platformItemId)) {
-          return [listing];
+          return [remapListingCompetitorRef(listing)];
         }
         return validated.listing ? [validated.listing] : [];
       });
+
+      const updatedCurrent = current
+        ? matchesListingItemId(current, sourceEntry.platform, sourceEntry.platformItemId)
+          ? (validated.listing ?? null)
+          : remapListingCompetitorRef(current)
+        : undefined;
 
       if (typeof chrome !== 'undefined' && chrome.storage?.local) {
         await chrome.storage.local.set({
@@ -447,9 +473,8 @@ export async function remapCatalogRenewal(
           [MANUAL_LINKS_KEY]: remapped.manualLinks,
           [STORAGE_KEYS.HISTORY]: updatedHistory,
           [PENDING_RENEWAL_KEY]: null,
-          ...(current &&
-          matchesListingItemId(current, sourceEntry.platform, sourceEntry.platformItemId)
-            ? { [STORAGE_KEYS.CURRENT_LISTING]: validated.listing ?? null }
+          ...(updatedCurrent !== undefined
+            ? { [STORAGE_KEYS.CURRENT_LISTING]: updatedCurrent }
             : {}),
         });
       }

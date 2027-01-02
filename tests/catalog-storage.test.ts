@@ -282,8 +282,93 @@ describe('Catalog Storage', () => {
     expect(renewed?.listing?.createdAt).toBe(renewalDate);
     expect(renewed?.updatedAt).toBe(renewalDate);
     expect(mem.store[STORAGE_KEYS.CURRENT_LISTING]).toEqual(renewed?.listing);
-    expect(mem.store[STORAGE_KEYS.HISTORY]).toEqual([renewed?.listing, leboncoinEntry.listing!]);
+    expect(mem.store[STORAGE_KEYS.HISTORY]).toEqual([
+      renewed?.listing,
+      {
+        ...leboncoinEntry.listing!,
+        competitorRef: { platform: 'vinted', id: '999888' },
+      },
+    ]);
     expect(sortCatalogEntriesOldestFirst(remapped.entries).at(-1)?.key).toBe('vinted:999888');
+  });
+
+  it('remaps counterpart competitorRef in current selection during renewal', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const vintedEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'vinted-987654',
+      source: 'vinted',
+      originalUrl: 'https://www.vinted.fr/items/987654',
+      platformItemId: '987654',
+      competitorRef: { platform: 'leboncoin', id: '3335528001' },
+    })!;
+    const leboncoinEntry = catalogEntryFromListing({
+      ...sampleListing,
+      competitorRef: { platform: 'vinted', id: '987654' },
+    })!;
+
+    await upsertCatalogEntries([vintedEntry, leboncoinEntry]);
+    mem.store[STORAGE_KEYS.CURRENT_LISTING] = leboncoinEntry.listing!;
+
+    await remapCatalogRenewal(vintedEntry, 'https://www.vinted.fr/items/999888', '999888');
+
+    expect(mem.store[STORAGE_KEYS.CURRENT_LISTING]).toEqual({
+      ...leboncoinEntry.listing!,
+      competitorRef: { platform: 'vinted', id: '999888' },
+    });
+  });
+
+  it('rejects inconsistent source identities without deleting unrelated entries', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const targetEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'vinted-100',
+      source: 'vinted',
+      platformItemId: '100',
+      originalUrl: 'https://www.vinted.fr/items/100',
+    })!;
+    const unrelatedEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'vinted-200',
+      source: 'vinted',
+      platformItemId: '200',
+      originalUrl: 'https://www.vinted.fr/items/200',
+    })!;
+    await upsertCatalogEntries([targetEntry, unrelatedEntry]);
+    const before = structuredClone(mem.store);
+
+    await expect(
+      remapCatalogRenewal(
+        { ...targetEntry, key: 'vinted:200' },
+        'https://www.vinted.fr/items/999',
+        '999',
+      ),
+    ).rejects.toThrow('incohérente');
+
+    await expect(
+      remapCatalogRenewal(
+        { ...targetEntry, url: 'https://www.vinted.fr/items/200' },
+        'https://www.vinted.fr/items/999',
+        '999',
+      ),
+    ).rejects.toThrow('incohérente');
+
+    await expect(
+      remapCatalogRenewal(
+        {
+          ...targetEntry,
+          listing: { ...targetEntry.listing!, platformItemId: '200' },
+        },
+        'https://www.vinted.fr/items/999',
+        '999',
+      ),
+    ).rejects.toThrow('incohérente');
+
+    expect(mem.store).toEqual(before);
   });
 
   it('rejects an existing destination without changing catalog entries or manual links', async () => {

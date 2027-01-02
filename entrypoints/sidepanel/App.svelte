@@ -144,12 +144,13 @@
             errorMessage = error instanceof Error ? error.message : 'Historique indisponible.';
           });
       }
-      if (
-        areaName === 'local' &&
-        STORAGE_KEYS.CURRENT_LISTING in changes &&
-        changes[STORAGE_KEYS.CURRENT_LISTING]?.newValue === null
-      ) {
-        currentListing = null;
+      if (areaName === 'local' && STORAGE_KEYS.CURRENT_LISTING in changes) {
+        void getStoredListing()
+          .then((listing) => (currentListing = listing))
+          .catch((error: unknown) => {
+            errorMessage =
+              error instanceof Error ? error.message : 'Annonce sélectionnée indisponible.';
+          });
       }
       if (areaName === 'local' && (CATALOG_ENTRIES_KEY in changes || MANUAL_LINKS_KEY in changes)) {
         void refreshConflictCount();
