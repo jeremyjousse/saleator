@@ -28,6 +28,7 @@
     CATALOG_ENTRIES_KEY,
     MANUAL_LINKS_KEY,
     catalogEntryFromListing,
+    clearPendingRenewal,
     getCatalogEntries,
     getManualLinks,
     upsertCatalogEntry,
@@ -453,6 +454,7 @@
       type: 'OPEN_RENEWAL_PLATFORM',
       target: plainEntry.platform,
       listing: plainEntry.listing,
+      oldItemId: plainEntry.platformItemId,
     });
 
     if (
@@ -491,6 +493,10 @@
     }
     await refreshConflictCount();
     statusMessage = 'Renouvellement finalisé. Références locales remappées.';
+  }
+
+  async function handleCancelRenewal() {
+    await clearPendingRenewal();
   }
 
   async function handleResetAll() {
@@ -636,6 +642,7 @@
       entries={catalogEntries}
       onprepare={handlePrepareRenewal}
       oncomplete={handleCompleteRenewal}
+      oncancel={handleCancelRenewal}
     />
   {:else if activeTab === 'compare'}
     <ComparisonPanel {currentListing} oncrosspost={handleCrossPostFromComparator} />

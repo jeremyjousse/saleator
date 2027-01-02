@@ -8,6 +8,7 @@ import {
 } from '../src/services/storage';
 import {
   clearCatalog,
+  clearPendingRenewal,
   importCatalogJson,
   markCatalogWriterContext,
   removeCatalogEntries,
@@ -15,10 +16,11 @@ import {
   remapCatalogRenewal,
   removeManualLink,
   saveManualLink,
+  savePendingRenewal,
   setRefTagEnabled,
   upsertCatalogEntries,
 } from '../src/services/catalog-storage';
-import { getSafeVintedNewItemUrl } from '../src/services/cross-ref';
+import { extractPlatformItemId, getSafeVintedNewItemUrl } from '../src/services/cross-ref';
 import { downloadImageAsBlob, isSupportedImageUrl } from '../src/services/image-downloader';
 import {
   NormalizedListingSchema,
@@ -34,6 +36,7 @@ const OpenRenewalMessageSchema = z
   .object({
     target: PlatformSchema,
     listing: NormalizedListingSchema.optional(),
+    oldItemId: z.string().regex(/^\d+$/).optional(),
   })
   .refine(({ target, listing }) => !listing || listing.source === target, {
     message: 'La plateforme de l’annonce doit correspondre à celle du renouvellement.',
@@ -159,9 +162,16 @@ export default defineBackground(() => {
     if (message.type === 'OPEN_RENEWAL_PLATFORM') {
       (async () => {
         try {
-          const { target, listing } = OpenRenewalMessageSchema.parse(message);
+          const { target, listing, oldItemId } = OpenRenewalMessageSchema.parse(message);
           await setStoredListing(listing ?? null);
           await setTargetPlatform(target);
+          const resolvedOldItemId =
+            oldItemId ??
+            listing?.platformItemId ??
+            (listing ? extractPlatformItemId(listing.originalUrl, target) : null);
+          if (resolvedOldItemId) {
+            await savePendingRenewal(target, resolvedOldItemId);
+          }
 
           const targetUrl =
             target === 'vinted'
@@ -246,7 +256,8 @@ export default defineBackground(() => {
       message.type === 'CATALOG_REMOVE_MANUAL_LINK' ||
       message.type === 'CATALOG_SET_REF_TAG' ||
       message.type === 'CATALOG_IMPORT_JSON' ||
-      message.type === 'CATALOG_REMAP_RENEWAL'
+      message.type === 'CATALOG_REMAP_RENEWAL' ||
+      message.type === 'CATALOG_CLEAR_PENDING_RENEWAL'
     ) {
       (async () => {
         try {
@@ -285,6 +296,10 @@ export default defineBackground(() => {
                 String(message.newUrl),
                 String(message.newPlatformItemId),
               );
+              break;
+            case 'CATALOG_CLEAR_PENDING_RENEWAL':
+              await clearPendingRenewal();
+              data = undefined;
               break;
           }
           sendResponse({ success: true, data });

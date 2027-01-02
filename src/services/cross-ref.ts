@@ -147,17 +147,29 @@ export function remapCrossReferenceLinks(
   const remapId = (platform: Platform, id: string): string =>
     platform === renewal.oldPlatform && id === renewal.oldId ? renewal.newId : id;
 
+  const counterpartPairs: Array<{ vintedId: string; leboncoinId: string }> = [];
   const remappedEntries = entries.map((entry) => {
-    const competitorRef =
+    const entryRefMatches =
       entry.competitorRef?.platform === renewal.oldPlatform &&
-      entry.competitorRef.id === renewal.oldId
-        ? { platform: renewal.newPlatform, id: renewal.newId }
-        : entry.competitorRef;
+      entry.competitorRef.id === renewal.oldId;
+    const listingRefMatches =
+      entry.listing?.competitorRef?.platform === renewal.oldPlatform &&
+      entry.listing.competitorRef.id === renewal.oldId;
+
+    if ((entryRefMatches || listingRefMatches) && entry.platform !== renewal.newPlatform) {
+      counterpartPairs.push(
+        renewal.newPlatform === 'vinted'
+          ? { vintedId: renewal.newId, leboncoinId: entry.platformItemId }
+          : { vintedId: entry.platformItemId, leboncoinId: renewal.newId },
+      );
+    }
+
+    const competitorRef = entryRefMatches
+      ? { platform: renewal.newPlatform, id: renewal.newId }
+      : entry.competitorRef;
 
     const listing =
-      entry.listing &&
-      entry.listing.competitorRef?.platform === renewal.oldPlatform &&
-      entry.listing.competitorRef.id === renewal.oldId
+      entry.listing && listingRefMatches
         ? {
             ...entry.listing,
             competitorRef: { platform: renewal.newPlatform, id: renewal.newId },
@@ -183,6 +195,18 @@ export function remapCrossReferenceLinks(
     if (!seenPairs.has(pairKey)) {
       seenPairs.add(pairKey);
       remappedLinks.push(remapped);
+    }
+  }
+
+  for (const pair of counterpartPairs) {
+    const pairKey = `${pair.vintedId}:${pair.leboncoinId}`;
+    if (!seenPairs.has(pairKey)) {
+      seenPairs.add(pairKey);
+      remappedLinks.push({
+        vintedId: pair.vintedId,
+        leboncoinId: pair.leboncoinId,
+        createdAt: new Date().toISOString(),
+      });
     }
   }
 

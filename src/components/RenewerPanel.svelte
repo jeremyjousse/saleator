@@ -13,9 +13,10 @@
     entries: CatalogEntry[];
     onprepare: (entry: CatalogEntry) => Promise<void>;
     oncomplete: (entry: CatalogEntry, newUrl: string, newId: string) => Promise<void>;
+    oncancel?: () => Promise<void> | void;
   }
 
-  let { entries, onprepare, oncomplete }: Props = $props();
+  let { entries, onprepare, oncomplete, oncancel }: Props = $props();
   let platform = $state<Platform>('vinted');
   let searchQuery = $state('');
   let selectedEntry = $state<CatalogEntry | null>(null);
@@ -33,11 +34,12 @@
     ),
   );
 
-  function cancelSelection() {
+  async function cancelSelection() {
     selectedEntry = null;
     oldDeleted = false;
     newUrl = '';
     errorMessage = null;
+    await oncancel?.();
   }
 
   async function prepareEntry(entry: CatalogEntry) {
@@ -160,7 +162,7 @@
           <button
             type="button"
             onclick={() => prepareEntry(entry)}
-            disabled={isWorking}
+            disabled={isWorking || selectedEntry !== null}
             class="mt-3 w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
           >
             <RefreshCw

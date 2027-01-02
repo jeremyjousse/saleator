@@ -14,7 +14,13 @@ export type ExtensionMessage =
     }
   | { type: 'FILL_FORM'; listing: NormalizedListing; step?: 'title' | 'photos' | 'details' }
   | { type: 'OPEN_TARGET_PLATFORM'; target: Platform; listing: NormalizedListing }
-  | { type: 'OPEN_RENEWAL_PLATFORM'; target: Platform; listing?: NormalizedListing }
+  | {
+      type: 'OPEN_RENEWAL_PLATFORM';
+      target: Platform;
+      listing?: NormalizedListing;
+      oldItemId?: string;
+    }
+  | { type: 'CATALOG_CLEAR_PENDING_RENEWAL' }
   | { type: 'DUPLICATE_VINTED_LISTING'; listing: NormalizedListing }
   | { type: 'GET_PENDING_TAB_LISTING' }
   | { type: 'DOWNLOAD_IMAGES'; urls: string[] }

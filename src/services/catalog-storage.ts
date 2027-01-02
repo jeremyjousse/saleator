@@ -15,6 +15,14 @@ import { getStoredHistory, getStoredListing, STORAGE_KEYS } from './storage';
 export const CATALOG_ENTRIES_KEY = 'saleator_catalog_entries';
 export const MANUAL_LINKS_KEY = 'saleator_manual_links';
 export const REF_TAG_ENABLED_KEY = 'saleator_ref_tag_enabled';
+export const PENDING_RENEWAL_KEY = 'saleator_pending_renewal';
+
+const PendingRenewalSchema = z.object({
+  platform: PlatformSchema,
+  oldItemId: z.string().regex(/^\d+$/),
+  startedAt: z.string(),
+});
+export type PendingRenewal = z.infer<typeof PendingRenewalSchema>;
 
 const CatalogMapSchema = z.record(z.string(), CatalogEntrySchema);
 const ManualLinksArraySchema = z.array(ManualLinkSchema);
@@ -314,6 +322,34 @@ export async function removeMissingListing(platform: Platform, itemId: string): 
   );
 }
 
+async function readPendingRenewal(): Promise<PendingRenewal | null> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return null;
+  const result = await chrome.storage.local.get(PENDING_RENEWAL_KEY);
+  const parsed = PendingRenewalSchema.safeParse(result[PENDING_RENEWAL_KEY]);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function savePendingRenewal(platform: Platform, oldItemId: string): Promise<void> {
+  const validatedPlatform = PlatformSchema.parse(platform);
+  const validatedId = z.string().regex(/^\d+$/).parse(oldItemId);
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  await chrome.storage.local.set({
+    [PENDING_RENEWAL_KEY]: {
+      platform: validatedPlatform,
+      oldItemId: validatedId,
+      startedAt: new Date().toISOString(),
+    } satisfies PendingRenewal,
+  });
+}
+
+export async function clearPendingRenewal(): Promise<void> {
+  await sendCatalogMutation<undefined>({ type: 'CATALOG_CLEAR_PENDING_RENEWAL' }, async () => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) return undefined;
+    await chrome.storage.local.set({ [PENDING_RENEWAL_KEY]: null });
+    return undefined;
+  });
+}
+
 export async function remapCatalogRenewal(
   oldEntry: CatalogEntry,
   newUrl: string,
@@ -335,33 +371,52 @@ export async function remapCatalogRenewal(
       newPlatformItemId,
     },
     async () => {
-      const map = await readCatalogMap();
+      const [map, pendingRenewal] = await Promise.all([readCatalogMap(), readPendingRenewal()]);
       const newKey = `${oldEntry.platform}:${newPlatformItemId}`;
-      if (map[newKey]) {
+      const existingDest = map[newKey];
+      const isSessionCachedDest = Boolean(
+        existingDest &&
+        pendingRenewal &&
+        pendingRenewal.platform === oldEntry.platform &&
+        pendingRenewal.oldItemId === oldEntry.platformItemId &&
+        Number.isFinite(Date.parse(existingDest.updatedAt)) &&
+        Number.isFinite(Date.parse(pendingRenewal.startedAt)) &&
+        Date.parse(existingDest.updatedAt) >= Date.parse(pendingRenewal.startedAt),
+      );
+      if (existingDest && !isSessionCachedDest) {
         throw new Error('Une annonce avec ce numéro existe déjà dans le catalogue.');
       }
 
+      const sourceEntry =
+        map[oldEntry.key] ?? map[`${oldEntry.platform}:${oldEntry.platformItemId}`] ?? oldEntry;
       const now = new Date().toISOString();
+      const baseEntry = isSessionCachedDest && existingDest ? existingDest : sourceEntry;
+      const resolvedListing = existingDest?.listing ?? sourceEntry.listing;
+      const mergedCompetitorRef = baseEntry.competitorRef ?? sourceEntry.competitorRef;
+
       const newEntry: CatalogEntry = {
-        ...oldEntry,
+        ...baseEntry,
         key: newKey,
+        platform: sourceEntry.platform,
         platformItemId: newPlatformItemId,
         url: newUrl,
+        competitorRef: mergedCompetitorRef,
         updatedAt: now,
-        listing: oldEntry.listing
+        listing: resolvedListing
           ? {
-              ...oldEntry.listing,
-              id: `${oldEntry.platform}-${newPlatformItemId}`,
-              source: oldEntry.platform,
+              ...resolvedListing,
+              id: `${sourceEntry.platform}-${newPlatformItemId}`,
+              source: sourceEntry.platform,
               originalUrl: newUrl,
               platformItemId: newPlatformItemId,
+              competitorRef: resolvedListing.competitorRef ?? mergedCompetitorRef,
               createdAt: now,
             }
           : undefined,
       };
       const validated = CatalogEntrySchema.parse(newEntry);
       delete map[oldEntry.key];
-      delete map[`${oldEntry.platform}:${oldEntry.platformItemId}`];
+      delete map[`${sourceEntry.platform}:${sourceEntry.platformItemId}`];
       map[validated.key] = validated;
 
       const [currentLinks, history, current] = await Promise.all([
@@ -370,9 +425,9 @@ export async function remapCatalogRenewal(
         getStoredListing(),
       ]);
       const remapped = remapCrossReferenceLinks(Object.values(map), currentLinks, {
-        oldPlatform: oldEntry.platform,
-        oldId: oldEntry.platformItemId,
-        newPlatform: oldEntry.platform,
+        oldPlatform: sourceEntry.platform,
+        oldId: sourceEntry.platformItemId,
+        newPlatform: sourceEntry.platform,
         newId: newPlatformItemId,
       });
 
@@ -380,7 +435,7 @@ export async function remapCatalogRenewal(
       for (const entry of remapped.entries) remappedMap[entry.key] = entry;
 
       const updatedHistory = history.flatMap((listing) => {
-        if (!matchesListingItemId(listing, oldEntry.platform, oldEntry.platformItemId)) {
+        if (!matchesListingItemId(listing, sourceEntry.platform, sourceEntry.platformItemId)) {
           return [listing];
         }
         return validated.listing ? [validated.listing] : [];
@@ -391,7 +446,9 @@ export async function remapCatalogRenewal(
           [CATALOG_ENTRIES_KEY]: remappedMap,
           [MANUAL_LINKS_KEY]: remapped.manualLinks,
           [STORAGE_KEYS.HISTORY]: updatedHistory,
-          ...(current && matchesListingItemId(current, oldEntry.platform, oldEntry.platformItemId)
+          [PENDING_RENEWAL_KEY]: null,
+          ...(current &&
+          matchesListingItemId(current, sourceEntry.platform, sourceEntry.platformItemId)
             ? { [STORAGE_KEYS.CURRENT_LISTING]: validated.listing ?? null }
             : {}),
         });

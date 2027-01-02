@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NormalizedListing } from '../src/types/listing';
+import { PENDING_RENEWAL_KEY } from '../src/services/catalog-storage';
 import { STORAGE_KEYS } from '../src/services/storage';
 
 const background = vi.hoisted(() => ({
@@ -78,7 +79,7 @@ describe('Renewal background messages', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('opens a valid renewal form and saves its validated listing', async () => {
+  it('opens a valid renewal form and saves its validated listing and pending renewal session', async () => {
     expect(await sendRenewal({ target: 'vinted', listing })).toEqual({
       success: true,
       tabId: 42,
@@ -86,16 +87,30 @@ describe('Renewal background messages', () => {
     expect(create).toHaveBeenCalledWith({ url: 'https://www.vinted.fr/items/new' });
     expect(set).toHaveBeenCalledWith({ [STORAGE_KEYS.CURRENT_LISTING]: listing });
     expect(set).toHaveBeenCalledWith({
+      [PENDING_RENEWAL_KEY]: {
+        platform: 'vinted',
+        oldItemId: '123',
+        startedAt: expect.any(String),
+      },
+    });
+    expect(set).toHaveBeenCalledWith({
       saleator_pending_tab_42: { target: 'vinted', listing },
     });
   });
 
-  it('still opens a form for a summary-only entry and clears any stale current listing', async () => {
-    expect(await sendRenewal({ target: 'leboncoin' })).toEqual({
+  it('still opens a form for a summary-only entry, clears stale selection, and records pending renewal', async () => {
+    expect(await sendRenewal({ target: 'leboncoin', oldItemId: '3335528001' })).toEqual({
       success: true,
       tabId: 42,
     });
     expect(set).toHaveBeenCalledWith({ [STORAGE_KEYS.CURRENT_LISTING]: null });
+    expect(set).toHaveBeenCalledWith({
+      [PENDING_RENEWAL_KEY]: {
+        platform: 'leboncoin',
+        oldItemId: '3335528001',
+        startedAt: expect.any(String),
+      },
+    });
     expect(create).toHaveBeenCalledWith({
       url: 'https://www.leboncoin.fr/deposer-une-annonce',
     });

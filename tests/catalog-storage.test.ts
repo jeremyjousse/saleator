@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CATALOG_ENTRIES_KEY,
   MANUAL_LINKS_KEY,
+  PENDING_RENEWAL_KEY,
   catalogEntryFromListing,
+  clearPendingRenewal,
   exportCatalogJson,
   getCatalogEntries,
   getManualLinks,
@@ -12,10 +14,12 @@ import {
   remapCatalogRenewal,
   removeMissingListing,
   saveManualLink,
+  savePendingRenewal,
   upsertCatalogEntries,
 } from '../src/services/catalog-storage';
 import type { NormalizedListing } from '../src/types/listing';
 import {
+  buildComparisonReport,
   filterRenewableCatalogEntries,
   sortCatalogEntriesOldestFirst,
 } from '../src/services/cross-ref';
@@ -317,6 +321,131 @@ describe('Catalog Storage', () => {
 
     await expect(remapCatalogRenewal(oldEntry, url, id)).rejects.toThrow(error);
     expect(mem.store).toEqual(before);
+  });
+
+  it('merges a newly auto-cached destination created during an active renewal session', async () => {
+    vi.useFakeTimers();
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const oldEntry = {
+      ...catalogEntryFromListing(sampleListing)!,
+      listing: undefined,
+    };
+    await upsertCatalogEntries([oldEntry]);
+
+    vi.setSystemTime(new Date('2027-01-01T10:00:00.000Z'));
+    await savePendingRenewal('leboncoin', oldEntry.platformItemId);
+
+    vi.setSystemTime(new Date('2027-01-01T10:01:00.000Z'));
+    const autoCachedDest = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'leboncoin-999888',
+      platformItemId: '999888',
+      originalUrl: 'https://www.leboncoin.fr/ad/ameublement/999888',
+      title: 'Chaise scandinave fraîchement publiée',
+      price: 60,
+    })!;
+    await upsertCatalogEntries([autoCachedDest]);
+
+    vi.setSystemTime(new Date('2027-01-01T10:02:00.000Z'));
+    const remapped = await remapCatalogRenewal(
+      oldEntry,
+      'https://www.leboncoin.fr/ad/ameublement/999888',
+      '999888',
+    );
+
+    const renewed = remapped.entries.find((entry) => entry.key === 'leboncoin:999888');
+    expect(renewed?.title).toBe('Chaise scandinave fraîchement publiée');
+    expect(renewed?.price).toBe(60);
+    expect(renewed?.listing?.createdAt).toBe('2027-01-01T10:02:00.000Z');
+    expect(remapped.entries.some((entry) => entry.key === oldEntry.key)).toBe(false);
+    expect(mem.store[PENDING_RENEWAL_KEY]).toBeNull();
+  });
+
+  it('rejects a destination cached before the renewal session started even after cancellation', async () => {
+    vi.useFakeTimers();
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const oldEntry = catalogEntryFromListing(sampleListing)!;
+    vi.setSystemTime(new Date('2027-01-01T09:59:00.000Z'));
+    const existingEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'leboncoin-999888',
+      platformItemId: '999888',
+      originalUrl: 'https://www.leboncoin.fr/ad/ameublement/999888',
+    })!;
+    await upsertCatalogEntries([oldEntry, existingEntry]);
+
+    vi.setSystemTime(new Date('2027-01-01T10:00:00.000Z'));
+    await savePendingRenewal('leboncoin', oldEntry.platformItemId);
+    await expect(
+      remapCatalogRenewal(oldEntry, existingEntry.url, existingEntry.platformItemId),
+    ).rejects.toThrow('existe déjà');
+
+    await clearPendingRenewal();
+    expect(mem.store[PENDING_RENEWAL_KEY]).toBeNull();
+  });
+
+  it('builds the renewed listing from the latest stored source entry rather than stale snapshot', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const summarySnapshot = {
+      ...catalogEntryFromListing(sampleListing)!,
+      listing: undefined,
+      price: 50,
+    };
+    await upsertCatalogEntries([summarySnapshot]);
+
+    const refreshedFull = catalogEntryFromListing({
+      ...sampleListing,
+      price: 62,
+      description: 'Description mise à jour\n\n[REF:V987654]',
+    })!;
+    await upsertCatalogEntries([refreshedFull]);
+
+    const remapped = await remapCatalogRenewal(
+      summarySnapshot,
+      'https://www.leboncoin.fr/ad/ameublement/999888',
+      '999888',
+    );
+    const renewed = remapped.entries.find((entry) => entry.key === 'leboncoin:999888');
+    expect(renewed?.price).toBe(62);
+    expect(renewed?.listing?.description).toContain('Description mise à jour');
+    expect(renewed?.competitorRef).toEqual({ platform: 'vinted', id: '987654' });
+  });
+
+  it('keeps [REF]-only counterpart links durable across subsequent counterpart auto-cache refreshes', async () => {
+    const mem = createMemoryChrome();
+    vi.stubGlobal('chrome', mem.chrome);
+
+    const vintedEntry = catalogEntryFromListing({
+      ...sampleListing,
+      id: 'vinted-987654',
+      source: 'vinted',
+      originalUrl: 'https://www.vinted.fr/items/987654',
+      platformItemId: '987654',
+      description: 'Chaise scandinave',
+      competitorRef: undefined,
+    })!;
+    const leboncoinEntry = catalogEntryFromListing(sampleListing)!;
+    await upsertCatalogEntries([vintedEntry, leboncoinEntry]);
+
+    await remapCatalogRenewal(vintedEntry, 'https://www.vinted.fr/items/999888', '999888');
+
+    // Re-cache the LeBonCoin counterpart whose marketplace description still has [REF:V987654]
+    await upsertCatalogEntries([catalogEntryFromListing(sampleListing)!]);
+
+    const report = buildComparisonReport(await getCatalogEntries(), await getManualLinks());
+    expect(report.pairs).toEqual([
+      expect.objectContaining({
+        matchSource: 'manual',
+        vinted: expect.objectContaining({ platformItemId: '999888' }),
+        leboncoin: expect.objectContaining({ platformItemId: '3335528001' }),
+      }),
+    ]);
   });
 
   it('removes only the missing Vinted item from catalog, history, selection and manual links', async () => {

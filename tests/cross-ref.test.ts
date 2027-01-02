@@ -201,6 +201,30 @@ describe('Renewer helpers', () => {
     expect(remapped.entries[1]?.competitorRef).toEqual({ platform: 'vinted', id: '999' });
   });
 
+  it('creates a durable manual link when renewing a pair linked only via counterpart [REF] tag', () => {
+    const oldEntry = makeEntry({
+      platform: 'vinted',
+      platformItemId: '100',
+    });
+    const counterpart = makeEntry({
+      platform: 'leboncoin',
+      platformItemId: '200',
+      competitorRef: { platform: 'vinted', id: '100' },
+    });
+
+    const remapped = remapCrossReferenceLinks([oldEntry, counterpart], [], {
+      oldPlatform: 'vinted',
+      oldId: '100',
+      newPlatform: 'vinted',
+      newId: '999',
+    });
+
+    expect(remapped.entries[1]?.competitorRef).toEqual({ platform: 'vinted', id: '999' });
+    expect(remapped.manualLinks).toEqual([
+      expect.objectContaining({ vintedId: '999', leboncoinId: '200' }),
+    ]);
+  });
+
   it('matches normalized listings by platform and explicit or URL item ID', () => {
     const base = {
       id: 'vinted-123',
