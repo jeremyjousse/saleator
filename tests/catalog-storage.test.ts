@@ -259,6 +259,8 @@ describe('Catalog Storage', () => {
     })!;
 
     await upsertCatalogEntries([vintedEntry, leboncoinEntry]);
+    mem.store[STORAGE_KEYS.HISTORY] = [vintedEntry.listing!, leboncoinEntry.listing!];
+    mem.store[STORAGE_KEYS.CURRENT_LISTING] = vintedEntry.listing!;
     await saveManualLink('987654', '3335528001');
 
     const remapped = await remapCatalogRenewal(
@@ -275,6 +277,8 @@ describe('Catalog Storage', () => {
     const renewed = remapped.entries.find((entry) => entry.platformItemId === '999888');
     expect(renewed?.listing?.createdAt).toBe(renewalDate);
     expect(renewed?.updatedAt).toBe(renewalDate);
+    expect(mem.store[STORAGE_KEYS.CURRENT_LISTING]).toEqual(renewed?.listing);
+    expect(mem.store[STORAGE_KEYS.HISTORY]).toEqual([renewed?.listing, leboncoinEntry.listing!]);
     expect(sortCatalogEntriesOldestFirst(remapped.entries).at(-1)?.key).toBe('vinted:999888');
   });
 

@@ -22,6 +22,7 @@
   let oldDeleted = $state(false);
   let newUrl = $state('');
   let isWorking = $state(false);
+  let preparingKey = $state<string | null>(null);
   let errorMessage = $state<string | null>(null);
 
   const filteredEntries = $derived(
@@ -32,8 +33,16 @@
     ),
   );
 
+  function cancelSelection() {
+    selectedEntry = null;
+    oldDeleted = false;
+    newUrl = '';
+    errorMessage = null;
+  }
+
   async function prepareEntry(entry: CatalogEntry) {
     isWorking = true;
+    preparingKey = entry.key;
     errorMessage = null;
     try {
       await onprepare(entry);
@@ -45,6 +54,7 @@
         error instanceof Error ? error.message : 'Impossible de préparer le renouvellement.';
     } finally {
       isWorking = false;
+      preparingKey = null;
     }
   }
 
@@ -153,7 +163,9 @@
             disabled={isWorking}
             class="mt-3 w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
           >
-            <RefreshCw class={`inline size-3.5 mr-1 ${isWorking ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              class={`inline size-3.5 mr-1 ${preparingKey === entry.key ? 'animate-spin' : ''}`}
+            />
             Préparer le renouvellement
           </button>
         </article>
@@ -165,7 +177,22 @@
     <section
       class="flex flex-col gap-3 p-3 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30"
     >
-      <h3 class="text-sm font-bold">Renouvellement sécurisé</h3>
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <h3 class="text-sm font-bold">Renouvellement sécurisé</h3>
+          <p class="text-[11px] text-gray-600 dark:text-gray-300 truncate">
+            {selectedEntry.platform === 'vinted' ? 'Vinted' : 'LeBonCoin'} · {selectedEntry.title} (#{selectedEntry.platformItemId})
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={cancelSelection}
+          disabled={isWorking}
+          class="text-xs font-semibold text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white disabled:opacity-60"
+        >
+          Annuler
+        </button>
+      </div>
       <ol class="list-decimal pl-5 text-xs space-y-1">
         <li>Préparez le nouveau formulaire sans le valider.</li>
         <li>Supprimez l'ancien listing après confirmation.</li>

@@ -37,6 +37,7 @@
     buildComparisonReport,
     extractPlatformItemId,
     formatCompetitorRefTag,
+    matchesListingItemId,
     parseCompetitorRef,
     upsertCompetitorRefInDescription,
     type CatalogEntry,
@@ -60,8 +61,8 @@
   // Svelte 5 Runes State
   let activeTab = $state<'transfer' | 'compare' | 'renew'>('transfer');
   let conflictCount = $state(0);
-  let catalogEntries = $state<CatalogEntry[]>([]);
-  let manualLinks = $state<ManualLink[]>([]);
+  let catalogEntries = $state.raw<CatalogEntry[]>([]);
+  let manualLinks = $state.raw<ManualLink[]>([]);
   let currentListing = $state<NormalizedListing | null>(null);
   let sourcePlatform = $state<Platform>('vinted');
   let targetPlatform = $state<Platform>('leboncoin');
@@ -438,19 +439,20 @@
   }
 
   async function handlePrepareRenewal(entry: CatalogEntry) {
-    if (entry.listing) {
-      currentListing = entry.listing;
-      await Promise.all([
-        setStoredListing(entry.listing),
-        setSourcePlatform(entry.platform),
-        setTargetPlatform(entry.platform),
-      ]);
-    }
+    const plainEntry = $state.snapshot(entry);
+    currentListing = plainEntry.listing ?? null;
+    sourcePlatform = plainEntry.platform;
+    targetPlatform = plainEntry.platform;
+    await Promise.all([
+      setStoredListing(plainEntry.listing ?? null),
+      setSourcePlatform(plainEntry.platform),
+      setTargetPlatform(plainEntry.platform),
+    ]);
 
     const response: unknown = await chrome.runtime.sendMessage({
       type: 'OPEN_RENEWAL_PLATFORM',
-      target: entry.platform,
-      listing: entry.listing,
+      target: plainEntry.platform,
+      listing: plainEntry.listing,
     });
 
     if (
@@ -470,16 +472,24 @@
     }
 
     statusMessage =
-      entry.platform === 'vinted'
+      plainEntry.platform === 'vinted'
         ? 'Formulaire Vinted ouvert. Remplissez-le sans le valider.'
         : 'Formulaire LeBonCoin ouvert. Remplissez-le sans le valider.';
   }
 
   async function handleCompleteRenewal(entry: CatalogEntry, newUrl: string, newId: string) {
-    await remapCatalogRenewal(entry, newUrl, newId);
+    const plainEntry = $state.snapshot(entry);
+    const remapped = await remapCatalogRenewal(plainEntry, newUrl, newId);
+    if (
+      currentListing &&
+      matchesListingItemId(currentListing, plainEntry.platform, plainEntry.platformItemId)
+    ) {
+      const renewedEntry = remapped.entries.find(
+        (item) => item.key === `${plainEntry.platform}:${newId}`,
+      );
+      currentListing = renewedEntry?.listing ?? null;
+    }
     await refreshConflictCount();
-    catalogEntries = await getCatalogEntries();
-    manualLinks = await getManualLinks();
     statusMessage = 'Renouvellement finalisé. Références locales remappées.';
   }
 

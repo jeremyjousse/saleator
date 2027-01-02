@@ -160,7 +160,7 @@ export default defineBackground(() => {
       (async () => {
         try {
           const { target, listing } = OpenRenewalMessageSchema.parse(message);
-          if (listing) await setStoredListing(listing);
+          await setStoredListing(listing ?? null);
           await setTargetPlatform(target);
 
           const targetUrl =

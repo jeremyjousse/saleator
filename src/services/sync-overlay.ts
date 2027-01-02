@@ -2,6 +2,7 @@ import {
   buildComparisonReport,
   extractPlatformItemId,
   formatCompetitorRefTag,
+  matchesListingItemId,
   parseCompetitorRef,
   upsertCompetitorRefInDescription,
   type CatalogEntry,
@@ -1102,16 +1103,12 @@ export function mountLeboncoinSyncOverlay(doc: Document = document): {
       listHost?.remove();
       listHost = null;
       removeListCardBadges(doc);
-      const matches = (listing: NormalizedListing): boolean =>
-        listing.source === 'leboncoin' &&
-        (listing.platformItemId ?? extractPlatformItemId(listing.originalUrl, 'leboncoin')) ===
-          itemId;
       const hasLocalItem =
         entries.some(
           (entry) => entry.platform === 'leboncoin' && entry.platformItemId === itemId,
         ) ||
-        history.some(matches) ||
-        Boolean(currentListing && matches(currentListing));
+        history.some((listing) => matchesListingItemId(listing, 'leboncoin', itemId)) ||
+        Boolean(currentListing && matchesListingItemId(currentListing, 'leboncoin', itemId));
       if (!hasLocalItem) {
         missingHost?.remove();
         missingHost = null;

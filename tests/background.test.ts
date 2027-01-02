@@ -90,11 +90,12 @@ describe('Renewal background messages', () => {
     });
   });
 
-  it('still opens a form for a summary-only entry', async () => {
+  it('still opens a form for a summary-only entry and clears any stale current listing', async () => {
     expect(await sendRenewal({ target: 'leboncoin' })).toEqual({
       success: true,
       tabId: 42,
     });
+    expect(set).toHaveBeenCalledWith({ [STORAGE_KEYS.CURRENT_LISTING]: null });
     expect(create).toHaveBeenCalledWith({
       url: 'https://www.leboncoin.fr/deposer-une-annonce',
     });

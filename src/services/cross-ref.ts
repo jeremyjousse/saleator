@@ -6,6 +6,7 @@ import {
   PlatformSchema,
   type CompetitorRef,
   type ListingStatus,
+  type NormalizedListing,
   type Platform,
 } from '../types/listing';
 
@@ -254,6 +255,17 @@ export function extractPlatformItemId(url: string, platform: Platform): string |
   }
   const match = pathname.match(/\/(?:ad|vi|annonce)\/(?:[^/]+\/)?(\d+)(?:\.html)?(?:\/|$)/);
   return match?.[1] ?? null;
+}
+
+export function matchesListingItemId(
+  listing: NormalizedListing,
+  platform: Platform,
+  itemId: string,
+): boolean {
+  return (
+    listing.source === platform &&
+    (listing.platformItemId ?? extractPlatformItemId(listing.originalUrl, platform)) === itemId
+  );
 }
 
 export function formatCompetitorRefTag(platform: Platform, id: string): string {

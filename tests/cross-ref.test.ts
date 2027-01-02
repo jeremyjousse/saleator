@@ -6,6 +6,7 @@ import {
   formatCompetitorRefTag,
   matchesCatalogEntrySearch,
   matchesComparisonSearch,
+  matchesListingItemId,
   parseCompetitorRef,
   remapCrossReferenceLinks,
   sortCatalogEntriesOldestFirst,
@@ -198,6 +199,27 @@ describe('Renewer helpers', () => {
     ]);
     expect(remapped.entries[0]?.competitorRef).toEqual({ platform: 'leboncoin', id: '200' });
     expect(remapped.entries[1]?.competitorRef).toEqual({ platform: 'vinted', id: '999' });
+  });
+
+  it('matches normalized listings by platform and explicit or URL item ID', () => {
+    const base = {
+      id: 'vinted-123',
+      source: 'vinted' as const,
+      originalUrl: 'https://www.vinted.fr/items/123-livre',
+      title: 'Livre',
+      description: '',
+      price: 5,
+      currency: 'EUR' as const,
+      condition: 'good' as const,
+      category: { sourceCategory: 'Livres', normalized: 'books' },
+      photos: [{ url: 'https://img.vinted.net/123.jpg', isCover: true }],
+      createdAt: '2026-12-26T10:00:00.000Z',
+    };
+
+    expect(matchesListingItemId(base, 'vinted', '123')).toBe(true);
+    expect(matchesListingItemId({ ...base, platformItemId: '999' }, 'vinted', '999')).toBe(true);
+    expect(matchesListingItemId(base, 'leboncoin', '123')).toBe(false);
+    expect(matchesListingItemId(base, 'vinted', '456')).toBe(false);
   });
 });
 

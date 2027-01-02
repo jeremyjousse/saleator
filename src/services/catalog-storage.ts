@@ -3,6 +3,7 @@ import {
   CatalogEntrySchema,
   ManualLinkSchema,
   extractPlatformItemId,
+  matchesListingItemId,
   parseCompetitorRef,
   remapCrossReferenceLinks,
   type CatalogEntry,
@@ -294,10 +295,6 @@ export async function removeMissingListing(platform: Platform, itemId: string): 
         getStoredHistory(),
         getStoredListing(),
       ]);
-      const matches = (listing: NormalizedListing): boolean =>
-        listing.source === validatedPlatform &&
-        (listing.platformItemId ??
-          extractPlatformItemId(listing.originalUrl, validatedPlatform)) === validatedId;
       delete map[`${validatedPlatform}:${validatedId}`];
       await chrome.storage.local.set({
         [CATALOG_ENTRIES_KEY]: map,
@@ -305,8 +302,12 @@ export async function removeMissingListing(platform: Platform, itemId: string): 
           (link) =>
             (validatedPlatform === 'vinted' ? link.vintedId : link.leboncoinId) !== validatedId,
         ),
-        [STORAGE_KEYS.HISTORY]: history.filter((listing) => !matches(listing)),
-        ...(current && matches(current) ? { [STORAGE_KEYS.CURRENT_LISTING]: null } : {}),
+        [STORAGE_KEYS.HISTORY]: history.filter(
+          (listing) => !matchesListingItemId(listing, validatedPlatform, validatedId),
+        ),
+        ...(current && matchesListingItemId(current, validatedPlatform, validatedId)
+          ? { [STORAGE_KEYS.CURRENT_LISTING]: null }
+          : {}),
       });
       return true;
     },
@@ -363,7 +364,11 @@ export async function remapCatalogRenewal(
       delete map[`${oldEntry.platform}:${oldEntry.platformItemId}`];
       map[validated.key] = validated;
 
-      const currentLinks = await getManualLinks();
+      const [currentLinks, history, current] = await Promise.all([
+        getManualLinks(),
+        getStoredHistory(),
+        getStoredListing(),
+      ]);
       const remapped = remapCrossReferenceLinks(Object.values(map), currentLinks, {
         oldPlatform: oldEntry.platform,
         oldId: oldEntry.platformItemId,
@@ -374,10 +379,21 @@ export async function remapCatalogRenewal(
       const remappedMap: Record<string, CatalogEntry> = {};
       for (const entry of remapped.entries) remappedMap[entry.key] = entry;
 
+      const updatedHistory = history.flatMap((listing) => {
+        if (!matchesListingItemId(listing, oldEntry.platform, oldEntry.platformItemId)) {
+          return [listing];
+        }
+        return validated.listing ? [validated.listing] : [];
+      });
+
       if (typeof chrome !== 'undefined' && chrome.storage?.local) {
         await chrome.storage.local.set({
           [CATALOG_ENTRIES_KEY]: remappedMap,
           [MANUAL_LINKS_KEY]: remapped.manualLinks,
+          [STORAGE_KEYS.HISTORY]: updatedHistory,
+          ...(current && matchesListingItemId(current, oldEntry.platform, oldEntry.platformItemId)
+            ? { [STORAGE_KEYS.CURRENT_LISTING]: validated.listing ?? null }
+            : {}),
         });
       }
 

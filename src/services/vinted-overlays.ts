@@ -23,7 +23,12 @@ import {
   saveManualLink,
   upsertCatalogEntries,
 } from './catalog-storage';
-import { extractPlatformItemId, type CatalogEntry, type ManualLink } from './cross-ref';
+import {
+  extractPlatformItemId,
+  matchesListingItemId,
+  type CatalogEntry,
+  type ManualLink,
+} from './cross-ref';
 import {
   LIST_STATUS_BADGE_ATTR,
   SYNC_CARD_CSS,
@@ -836,12 +841,13 @@ export function mountVintedOverlays(doc: Document = document): VintedOverlayCont
       const cached = catalogEntries.some(
         (entry) => entry.platform === 'vinted' && entry.platformItemId === itemId,
       );
-      const matches = (listing: NormalizedListing): boolean =>
-        listing.source === 'vinted' &&
-        (listing.platformItemId ?? extractPlatformItemId(listing.originalUrl, 'vinted')) === itemId;
       if (
         !itemId ||
-        !(cached || history.some(matches) || (storedListing && matches(storedListing)))
+        !(
+          cached ||
+          history.some((listing) => matchesListingItemId(listing, 'vinted', itemId)) ||
+          (storedListing && matchesListingItemId(storedListing, 'vinted', itemId))
+        )
       ) {
         missingHost?.remove();
         missingHost = null;
